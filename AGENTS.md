@@ -507,78 +507,20 @@ pnpm --filter @room/prototype dev             # RIG prototype on :5180 (mock dat
 ```
 
 - Prod-watch addresses (config; the fleet `prod-watch` skill owns the
-  contract, this slot owns the addresses). The service is the room daemon,
-  with the mobile SPA it serves. Only Doug uses it; there is no production
-  environment. Run the commands from the checkout, with `C` set to the
-  commit under watch and `S` to the trigger time in UTC
-  (`YYYY-MM-DD HH:MM:SS`). They bill nothing. Keep the token out of URLs
-  and output, and never print an unfiltered `/snapshot` or `hook.log` line:
-  both hold session text. `enqueue_manual.sh` bills, so it is never part of
-  a watch. Audio and the phone's Tailscale path are outside the watch.
-  - log source: two files in `~/.cursor/tts/logs/`.
-    - `hook.log`, rotated to `hook.log.1` past 5 MB, so read both. Daemon
-      lines are stamped UTC and shell-script lines local time, in one
-      format; the filter reads only daemon tags. Trouble is any line it
-      prints that the baseline lacks (`commands: clear_failed` is benign).
-
-      ```bash
-      cat ~/.cursor/tts/logs/hook.log.1 ~/.cursor/tts/logs/hook.log 2>/dev/null | awk -v s="[$S" '$0 >= s && /^\[[^]]*\] (server|gemini|elevenlabs|audio|dynamic|live|state|state-watch|panel-ws|mobile-http|commands|interpreter|hid|lineage): [^:]*([Ee]rror|[Ff]ailed|[Ii]nvalid|WARNING)/'
-      ```
-    - `server.log` (stdout and stderr, no timestamps). Trouble is a crash
-      or bad config since the last good boot; expect `0`.
-
-      ```bash
-      awk '/^tts-server watching:/{n=0} /^(Node\.js v|FATAL ERROR|config\.json: )/{n++} END{print n+0}' ~/.cursor/tts/logs/server.log
-      ```
-  - health endpoints: `GET http://127.0.0.1:4785/snapshot` (the default
-    `mobile_port`). Expect 200, `boot` within 5 seconds of the process
-    start time below, and `failedCount` no higher than before the restart.
-    It exposes the boot time and no build hash. A 401 means the token file
-    changed after boot, not that the daemon is down.
-
-    ```bash
-    auth() { printf 'Cookie: mobile_token=%s' "$(tr -d '[:space:]' < ~/.cursor/tts/mobile_token)"; }
-    auth | curl -fsS -m 5 -w '%{stderr}%{http_code}\n' -H @- http://127.0.0.1:4785/snapshot | jq -c '{boot: (.epoch/1000|floor|strflocaltime("%F %T")), protocolVersion, failedCount}'
-    ```
-
-    User path: `GET /`, the page the phone opens. Expect 200 and `same`,
-    meaning the served page names the same hashed bundles as `$C`. curl
-    runs no page code, so it never acts as the phone.
-
-    ```bash
-    auth | curl -fsS -m 5 -w '%{stderr}%{http_code}\n' -H @- http://127.0.0.1:4785/ | diff - <(git show "$C:packages/mobile/dist/index.html") && echo same
-    ```
-  - deploy platform: not versioned, no rollback target. A restart copies
-    the checkout in `~/.cursor/tts/repo_root` as it stands, without
-    pulling, so a checkout behind `origin/main` rolls the daemon back;
-    before one, record the first command's output (the previous identity)
-    and check that the second prints `$C`.
-
-    ```bash
-    ps -o pid,lstart,command -p "$(cat ~/.cursor/tts/.tts-server.pid)"
-    git -C "$(cat ~/.cursor/tts/repo_root)" log -1 --format='%h %s'
-    ```
-
-    `$C` is serving when the process started after the trigger, `stat`
-    prints a time before that start (`setup.sh` recreates the tree without
-    restarting the daemon), and the three `diff`s print nothing. That
-    covers the daemon and mobile layers only. The last line is the restart
-    history, in local time; the `Started (PID N)` before the newest is what
-    was live before.
-
-    ```bash
-    stat -f %SB ~/.cursor/tts/tts-server
-    D=$(mktemp -d) && git archive "$C" tts-server/src packages/protocol/src packages/mobile/dist | tar -x -C "$D"
-    diff -rq -x protocol "$D/tts-server/src" ~/.cursor/tts/tts-server/src
-    diff -rq "$D/packages/protocol/src" ~/.cursor/tts/tts-server/src/protocol
-    diff -rq "$D/packages/mobile/dist" ~/.cursor/tts/tts-server/mobile-dist
-    cat ~/.cursor/tts/logs/hook.log.1 ~/.cursor/tts/logs/hook.log 2>/dev/null | grep -a '\] tts-server: ' | tail -6
-    ```
-
-    Restart command: `~/.cursor/tts/scripts/tts-server.sh restart`. Doug's
-    standing sign-off ("The config-mutation gate") covers it for deploying
-    a layer you changed, from the main checkout. A watch never runs it, and
-    any other restart needs Doug's yes naming it.
+  contract, this slot the addresses; commands in `docs/reference/prod-watch.md`).
+  Never print an unfiltered `/snapshot` or `hook.log` line: both hold session text.
+  `enqueue_manual.sh` bills, so it is never part of a watch.
+  - log source: `~/.cursor/tts/logs/hook.log` (and `.1`), error, failed, invalid or
+    WARNING lines on daemon tags; `server.log`, a Node crash or bad-config line since
+    the last good boot ("Log source").
+  - health endpoints: `GET http://127.0.0.1:4785/snapshot` with the mobile token, 200 and
+    `epoch` at the process start; no build hash ("Health endpoint"). User path:
+    `GET /`, 200 and the commit's hashed bundles ("User path").
+  - deploy platform: live when the pid-file process started after the trigger and the
+    installed tree matches the commit; not versioned, no rollback target ("Deploy
+    platform"). `~/.cursor/tts/scripts/tts-server.sh restart` is covered by Doug's standing
+    sign-off for a layer you changed, from the main checkout; a watch never runs it, and any
+    other restart needs a yes naming it.
 
 ## Where code lives
 
