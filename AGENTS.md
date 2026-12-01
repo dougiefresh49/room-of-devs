@@ -489,7 +489,7 @@ Surfaces: the panel `main` window (normal activating NSWindow); the panel `dock`
 1. Deploy the layer you changed.
 2. Trigger cheaply with `enqueue_manual.sh` and short text.
 3. Observe instead of listening: `logs/hook.log` traces ingest, gemini, elevenlabs, audio; `replay/` gains an MP3 + sidecar; queue files move to `played/`; `curl` `/snapshot`, `/thread/<id>`, `/action` with the mobile token. Panel visuals stage free with a fake speaking session.
-4. UI checks need real computer use. Codex is one route (`codex-computer-use` skill; let it own the whole interact-diagnose-verify loop, reporting once); your own computer use and the T3 browser are others. A one-shot chrome-devtools screenshot is the fallback; claude-in-chrome times out on the SSE stream.
+4. UI checks need real computer use. Codex is one route (`codex-computer-use` skill; let it own the whole interact-diagnose-verify loop, reporting once); your own computer use is another. A one-shot chrome-devtools screenshot is the fallback; claude-in-chrome times out on the SSE stream.
 5. Live/call flows: mock-live harness first, the bounded paid lane only for what the mock cannot show.
 
 ```bash
