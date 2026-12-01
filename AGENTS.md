@@ -511,13 +511,13 @@ pnpm --filter @room/prototype dev             # RIG prototype on :5180 (mock dat
   Never print an unfiltered `/snapshot` or `hook.log` line: both hold session text.
   `enqueue_manual.sh` bills, so it is never part of a watch.
   - log source: `~/.cursor/tts/logs/hook.log` (and `.1`), error, failed, invalid or
-    WARNING lines on daemon tags; `server.log`, a Node crash or bad-config line since
-    the last good boot ("Log source").
+    WARNING lines on daemon tags; `server.log`, a Node crash line since the
+    last good boot ("Log source").
   - health endpoints: `GET http://127.0.0.1:4785/snapshot` with the mobile token, 200 and
     `epoch` at the process start; no build hash ("Health endpoint"). User path:
     `GET /`, 200 and the commit's hashed bundles ("User path").
   - deploy platform: live when the pid-file process started after the trigger and the
-    installed tree matches the commit; not versioned, no rollback target ("Deploy
+    compared paths match the commit; not versioned, no rollback target ("Deploy
     platform"). `~/.cursor/tts/scripts/tts-server.sh restart` is covered by Doug's standing
     sign-off for a layer you changed, from the main checkout; a watch never runs it, and any
     other restart needs a yes naming it.
