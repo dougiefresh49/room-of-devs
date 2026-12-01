@@ -1,20 +1,29 @@
-#!/usr/bin/env tsx
+#!/usr/bin/env node
 /**
- * spine-lint — the one-`state/*`-per-issue invariant (#75, docs/active/architecture-concepts/09).
+ * spine-lint: the one-`state/*`-per-issue invariant (room-of-devs #75;
+ * fleet #79 made it the fleet default).
  *
- * Every open issue carries exactly one `state/*` label, and a `state/working`
- * issue has a structured claim comment from a trusted login (#83): claim-at-start
- * writes `claimed by session <sid>, doing <what>` before work begins, and the
- * tap-in digest joins live threads to tickets on that sid. The digest trusts
- * the labels and the claim, so a mislabelled ticket or a spoofable claim is an
- * accuracy bug, not tidiness.
+ * Every open issue carries exactly one label from the state/* set, and a
+ * `state/working` issue has a structured claim comment from a trusted
+ * login (#83): claim-at-start writes `claimed by session <sid>, doing
+ * <what>` before the first edit. Anything that reads the spine (a tap-in
+ * digest, a wave report) trusts the labels and the claim, so a mislabelled
+ * ticket or a spoofable claim is an accuracy bug, not tidiness.
  *
- *   pnpm spine-lint          # from the repo root (CI runs this on push)
+ * Run from the repo to lint (gh infers the repo from the cwd), or point
+ * it elsewhere with GH_REPO=owner/name:
  *
- * Read-only: two gh calls (issue list, repo owner), no LLM, no TTS.
+ *   node <fleet>/scripts/spine-lint.ts          # node 22.18+, no install
+ *   npx tsx <fleet>/scripts/spine-lint.ts       # older node
+ *   GH_REPO=dougiefresh49/voice-lab node <fleet>/scripts/spine-lint.ts
+ *
+ * Read-only: two gh calls (issue list, repo owner), no LLM. Checks the
+ * first 1000 open issues. It proves the labels and the claim text, not
+ * that the claimant is still live or that the claim preceded the first
+ * edit; those are the corefile rule's job.
  */
 import { spawnSync } from "node:child_process";
-import { parseClaim, trustedLogins } from "./spine-claim";
+import { parseClaim, STATE_LABELS, trustedLogins } from "./spine-claim.ts";
 
 type Issue = {
   number: number;
@@ -37,17 +46,23 @@ const issues = JSON.parse(r.stdout) as Issue[];
 const trusted = trustedLogins();
 if (trusted.size === 0) {
   console.error(
-    "[spine-lint] could not resolve the repo owner (gh repo view failed) — cannot validate claims",
+    "[spine-lint] could not resolve the repo owner (gh repo view failed); cannot validate claims",
   );
   process.exit(1);
 }
 
+const known = new Set<string>(STATE_LABELS);
 const failures: string[] = [];
 for (const i of issues) {
   const states = i.labels.filter((l) => l.name.startsWith("state/")).map((l) => l.name);
+  const unknown = states.filter((s) => !known.has(s));
   if (states.length !== 1) {
     failures.push(
-      `#${i.number} has ${states.length} state/* labels (${states.join(", ") || "none"}) — ${i.title}`,
+      `#${i.number} has ${states.length} state/* labels (${states.join(", ") || "none"}): ${i.title}`,
+    );
+  } else if (unknown.length) {
+    failures.push(
+      `#${i.number} carries ${unknown[0]}, not in the state/* set (${STATE_LABELS.join(", ")}): ${i.title}`,
     );
   } else if (states[0] === "state/working") {
     const claim = i.comments.find(
@@ -58,7 +73,7 @@ for (const i of issues) {
         ? `only untrusted authors wrote one (trusted: ${[...trusted].join(", ")})`
         : `expected 'claimed by session <sid>, doing <what>' from ${[...trusted].join(" or ")}`;
       failures.push(
-        `#${i.number} is state/working with no structured claim comment — ${why} — ${i.title}`,
+        `#${i.number} is state/working with no structured claim comment (${why}): ${i.title}`,
       );
     }
   }
@@ -70,5 +85,5 @@ if (failures.length) {
   process.exit(1);
 }
 console.log(
-  `[spine-lint] OK — ${issues.length} open issue(s): one state/* label each, structured claims on state/working`,
+  `[spine-lint] OK: ${issues.length} open issue(s), one state/* label each, structured claims on state/working`,
 );

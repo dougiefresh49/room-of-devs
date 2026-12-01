@@ -433,7 +433,7 @@ function buildContext(question: string): string {
     buildDigest(openIssues, closedIssues, question),
     "",
     "## SPINE LAYER 1 — TRACKER (GitHub issues) — raw, for detail the digest omits",
-    "Label axes: state/* is the ticket's live state (exactly one per issue); gear/* is the ceremony dial.",
+    "Label axes: state/* is the ticket's live state (exactly one per issue).",
     "",
     "### OPEN TICKETS",
     openIssues.map((i) => renderIssue(i, { body: true, comments: 3 })).join("\n\n"),
