@@ -23,7 +23,7 @@ projects. First call: baseline. Second: since the trigger. The skill compares
 them, by shape with the timestamp stripped and by rate.
 
 ```bash
-hits() { cat ~/.cursor/tts/logs/hook.log{.1,} 2>/dev/null | awk -v a="[$1" -v b="[$2" '$0 >= a && $0 < b && /^\[[^]]*\] (server|gemini|elevenlabs|audio|dynamic|live|state|state-watch|panel-ws|mobile-http|commands|interpreter|hid|lineage|maintenance): [^:]*([Ee]rror|[Ff]ailed|[Ii]nvalid|WARNING)/ && !/^\[[^]]*\] (state: Seeded|live: tailing|commands: (project voice|clear_failed: acked)|maintenance: retention) /'; }
+hits() { cat ~/.cursor/tts/logs/hook.log{.1,} 2>/dev/null | awk -v a="[$1" -v b="[$2" '$0 >= a && $0 < b && /^\[[^]]*\] (server|gemini|elevenlabs|audio|dynamic|live|state|state-watch|panel-ws|mobile-http|commands|interpreter|hid|lineage|maintenance): [^:]*([Ee]rror|[Ff]ailed|[Ii]nvalid|WARNING)/ && !/^\[[^]]*\] (state: Seeded|live: tailing|commands: (project voice|clear_failed: acked)|maintenance: retention) / { sub(/team\.sh failed for [^:]*:.*/, "team.sh failed"); print }'; }
 hits "${B:?}" "${S:?}"
 hits "${S:?}" 9999
 ```
@@ -80,7 +80,7 @@ diff -rq -x protocol "$D/tts-server/src" ~/.cursor/tts/tts-server/src
 for f in package.json pnpm-lock.yaml; do diff -q "$D/tts-server/$f" ~/.cursor/tts/tts-server/$f; done
 diff -rq "$D/packages/protocol/src" ~/.cursor/tts/tts-server/src/protocol
 diff -rq "$D/packages/mobile/dist" ~/.cursor/tts/tts-server/mobile-dist
-grep -ahs '\] tts-server: ' ~/.cursor/tts/logs/hook.log{.1,} | tail -6
+grep -ahs '^\[[^]]*\] tts-server: ' ~/.cursor/tts/logs/hook.log{.1,} | tail -6
 ```
 
 Don't use `tts-server.sh status`: it deletes the pid file of a dead daemon.
