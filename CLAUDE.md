@@ -1,24 +1,90 @@
-# Room of Devs (cursor-read-aloud)
+<!-- fleet corefile: CLAUDE-base.md
+     Copy to a new repo's root as CLAUDE.md next to the instantiated
+     AGENTS.md. This layer is main-session/orchestrator concerns only.
+     Everything shared lives in AGENTS.md so delegated prompts can shrink
+     to "read AGENTS.md, then do issue #N." The model roster is not here: fleet
+     rules/model-roster.md loads in every session through ~/.claude/rules,
+     and this file holds only this repo's overrides. Run the sync-corefiles
+     skill to re-apply the shared sections.
+     Instantiated from fleet corefiles @ 8fc2231, 2026-12-01 -->
 
 @AGENTS.md
 
 # Claude main-session guidance
 
-Everything above (AGENTS.md) is the shared rulebook. It applies to every agent, including subagents. What follows is for the orchestrating Claude session only.
+Everything above (AGENTS.md) is the shared rulebook. It applies to every
+agent, including subagents. What follows is for the orchestrating Claude
+session only.
 
 ## Model roster overrides
 
-These win over the default roster in `~/.claude/rules/fleet-model-roster.md`.
+These win over the default roster in `~/.claude/rules/fleet-model-roster.md`,
+which loads in every session.
 
-Session token hygiene: per-task cost is roughly context size times wakeup count. During big multi-stage efforts the main session writes specs, credit-guard-adjacent edits, targeted diff reviews and merges; delegates author the code. Recon goes to composer-2.5 or an Explore subagent, sonnet-5.5 when it takes judgment. Batch verification into ONE delegated round with the complete checklist. Ordinary small tasks: write the code directly.
+None.
 
-Context and follow-ups: in a multi-turn main session that passes about 250k tokens, name a good compact point once; subagents and delegates never comment on context hygiene. Follow-up work discovered mid-task goes to the backlog, not the current session: file a GitHub issue (or an `ideas-backlog.md` line for an idea) with enough context to start cold, so the owner can kick it off in another worktree in parallel. Never "compact, then I'll start on B".
+## Session token hygiene
 
-Delegate mechanics:
+Per-task cost ≈ context size × wakeup count, whichever model leads,
+because every background-task notification re-reads the whole
+conversation. This section is spend policy (config); the measurement
+behind it is fleet `docs/decisions.md` row 9.
 
-- Parallel code-writing agents use worktree isolation, split by file ownership so merges are trivial (docs/reference/worktree-parallel-flow.md).
-- Every delegated prompt says: no live Gemini/ElevenLabs calls unless the task is about synthesis; cursor worktrees don't inherit `.env`. UI-building prompts state the shared-component requirement explicitly.
-- Gate for code tasks: `pnpm exec tsc --noEmit` clean in `tts-server/` and `panel/` (when touched), `bash -n` on changed shell scripts.
-- Check `command -v agent` / `command -v codex` first; probe cursor-agent with `agent -p -f "Reply with exactly: OK"` before a big round.
-- Backgrounded `codex exec` needs `< /dev/null` (an open stdin pipe waits forever) and `-s workspace-write`; long runs exceed Bash's 10-minute timeout, so background them.
-- cursor-agent `-p` runs can hang at 0% CPU after committing; check the worktree's git log (`~/.cursor/worktrees/<repo>/<branch>`) before assuming failure. `--output-format stream-json > run.jsonl` shows progress.
+- During big multi-stage rounds, the main session writes specs, reviews
+  targeted diffs, and merges; builds beyond small surgical edits go to
+  delegates picked from the default roster. Ordinary small tasks: author
+  freely.
+- In any session, a read that would pull 2,000-line files into the main
+  context goes to a delegate that returns the 20 lines that matter.
+- Batch verification into ONE delegated round with the complete
+  checklist; every extra round-trip is a full-context wakeup.
+- File follow-up work found mid-task as a `state/open` GitHub issue with
+  enough context to start cold (`state/blocked` with `Blocked by: #N`
+  when it waits on the current task), and stay on the current task; an
+  idea goes to the repo's backlog. Subagents and delegates never comment
+  on context hygiene (fleet `docs/decisions.md` row 61).
+
+## Delegation mechanics
+
+- Delegate prompt shape (the field-test exemplar `delegate-spec-task-67.md`,
+  zero merge conflicts across 36 PRs): read AGENTS.md → issue #N is the spec → existing
+  machinery to reuse → decisions already made → **Files you own / Do NOT
+  touch** → gates → commit-but-don't-push. Ownership is decided at spec
+  time, not merge time.
+- Check CLI availability before delegating (`command -v agent`,
+  `command -v codex`); fall back to a Claude subagent if missing, with
+  the same worktree isolation when it writes code.
+- opus-5.5: the Agent tool with `model: 'opus'` and
+  `isolation: 'worktree'`.
+- composer/grok: `agent --worktree -p --force "prompt"`; non-`-fast`
+  variants only. codex: `codex exec` / `codex review`. The local codex
+  config pins the default model (tier slugs drift; check it), pass
+  `-c model_reasoning_effort="high"` for deep work; background long runs.
+- **Two-deadline rule on any external wait** (field-test E3): arm an ack
+  timeout and a completion timeout the moment the wait starts; silence is
+  not success. Numbers, fallback, and BAD/GOOD live in the `babysit-pr`
+  skill.
+- **Every "done" from a delegate is a claim requiring one artifact
+  produced by someone other than the builder.** The verifier runs the
+  check itself, and the artifact must be one that would look different
+  if the claim were false. Accepting the builder's own screenshot or
+  log doesn't count (field-test E1/E4: the builder self-attested a
+  design match nobody independently checked). Builders over-deliver
+  against tight specs; verifiers under-verify unless forced to produce
+  artifacts. Keep the verifier separate from the builder for anything
+  user-visible.
+- Recon goes to the `scout` agent, one independent review goes to the `reviewer` agent (both fleet `agents/`, installed machine-level), and a multi-model panel goes to the `interrogate` skill.
+
+## Repo-specific orchestration
+
+- In big multi-stage rounds the main session writes credit-guard-adjacent
+  edits itself.
+- Ideas go to `docs/reference/ideas-backlog.md`.
+- Before launching parallel lanes, read
+  `docs/reference/worktree-parallel-flow.md`.
+- A prompt for UI work states the shared-component requirement explicitly
+  (AGENTS.md "Taste").
+- Probe cursor-agent with `agent -p -f "Reply with exactly: OK"` before a
+  big round.
+- A backgrounded `codex exec` that has to write files needs
+  `-s workspace-write`.
