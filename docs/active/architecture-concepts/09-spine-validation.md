@@ -40,10 +40,9 @@ this exist" — the labels only add what open/closed **can't** say.
 | `state/verify` | code landed, awaiting evidence before settle | this repo's C-6 standard — closing without a verification note is the failure it prevents |
 | `state/settled` | closed with conclusions written back | closed-and-settled ≠ closed-and-abandoned (`wontfix` covers the latter) |
 
-Ceremony dial: `gear/one-off` · `gear/light` · `gear/full`, on open
-issues only. It earns a label because it is a **spawn-time input a
-thread cannot infer** — how much ceremony this work deserves is a
-decision, not a property of the text.
+Ceremony dial: the `gear/*` labels tried here were dropped 2026-12-01
+([decisions](../../decisions.md) row 39), because no skill or script acts
+on them. Don't apply or read them.
 
 **`type/*` was deliberately NOT created.** The roster is build /
 one-off / watcher: `one-off` by definition has no ticket (04, Flow 1),
