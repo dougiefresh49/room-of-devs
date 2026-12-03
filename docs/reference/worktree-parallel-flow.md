@@ -59,10 +59,12 @@ artifact to fight over except the two below.
 
 ## Lane boundaries (avoiding merge pain)
 
-Split lanes by **file ownership**, not by feature slice. Good lane
-shapes: daemon-only feature; panel-only UI round; mobile-only UI round;
-scripts/docs. Before launching, the integrator names which top-level
-areas each lane owns; two lanes never own the same file.
+Who gets a file-ownership list, and what every other lane gets
+instead, is CLAUDE.md "Delegation mechanics": mechanical lanes only.
+Two mechanical lanes in one round get lists that don't intersect. A
+non-mechanical lane's merge conflicts are resolved at merge, not
+prevented by a file split (`delegate-issue` skill, "File lists are for
+mechanical lanes only").
 
 **Hot files** — small shared surfaces that many features want to touch:
 `packages/protocol/src/*` (wire contract), `services/commands.ts`
@@ -91,15 +93,16 @@ changes stay additive (the refactor's envelope rules).
 
 ## Round shape (the whole loop)
 
-1. Integrator: write/collect specs, define lanes + file ownership, note
-   hot-file conflicts, land any shared prerequisite on main.
+1. Integrator: write/collect specs, define lanes (file ownership for
+   mechanical lanes only), note hot-file conflicts, land any shared
+   prerequisite on main.
 2. Launch lanes in parallel (cursor-agent worktrees and/or Agent-tool
    worktree subagents; model per the fleet default roster
    (`~/.claude/rules/fleet-model-roster.md`) and CLAUDE.md's
    `## Model roster overrides`).
 3. Lanes report; integrator reviews diffs (targeted review, not
-   re-authoring), merges sequentially, resolves the trivial conflicts
-   that file-ownership discipline should have made rare.
+   re-authoring), merges sequentially, and resolves conflicts as they
+   come ("Lane boundaries" above).
 4. One deploy + one fat Tier 2 verify round. Fix-ups are small surgical
    edits on main or one follow-up lane.
 5. Update STATUS.md, offer the owner a /clear point.
