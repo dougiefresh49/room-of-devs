@@ -2,11 +2,11 @@
 
 _2026-07-30. Replaces the incremental phase plan as the way the design
 target gets locked (owner correction — see the banner on
-[design-ui-target.md](design-ui-target.md) §9 and the memory note).
+[design-ui-target.md](design-ui-target.md) §9 and decisions row 22).
 [design-ui-target.md](design-ui-target.md) stays the design authority
 (§2 visual system, §3/§4/§5 surfaces, §7 flows);
 `docs/archive/concepts-round-c-v6/board-rig-refined.html` stays the CSS
-reference. This spec defines the prototype vehicle._
+reference (visual reference only; it is archived as a board, not a spec). This spec defines the prototype vehicle._
 
 ## What this is
 

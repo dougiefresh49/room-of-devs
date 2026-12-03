@@ -1,3 +1,5 @@
+> Archived 2026-12-03 (#118): a finished 2026-07 cursor-agent brief, kept as history. Its spec now lives at `docs/archive/plan-details-phase3-4.md`; briefs today follow CLAUDE.md "Delegation mechanics".
+
 # Task: state-watch.ts + panel-ws.ts (GitHub issue #18, P4.1)
 
 Read docs/plan-details-phase3-4.md §4.6 (rev 3) — your spec — and CLAUDE.md. Read tts-server/src/state.ts, config.ts, hid.ts, index.ts, voice.ts first (reuse patterns; hid.ts shows the failure-isolation style and character/session resolution helpers).

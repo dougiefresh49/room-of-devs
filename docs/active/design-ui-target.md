@@ -11,8 +11,9 @@ corrections), and the settled #73 architecture
 BLACK // GLASS and the other round-C boards are preserved for a future
 theme system; the 10,000-ft frontier view is backlogged. Neither is built._
 
-**Status: awaiting owner sign-off.** Prototype phase 1 starts only after
-that.
+**Status: locked** (signed off 2026-07-29, decisions row 21; P1 and P2
+shipped). The archived boards above are visual reference for this spec,
+not specs of their own.
 
 ---
 
@@ -447,6 +448,7 @@ view/server/ui stores); components never fetch — platform/adapters own
 IO; avatar frames never through React renders; `tokens.css` is the
 color authority; no live synthesis for UI work (verify with
 `enqueue_manual.sh` short text / `signal.ts replay` / mock-live);
-typecheck + `check-fixtures` gates; delegation per Session Token
-Hygiene (delegates author against this spec; main session does specs,
-review, merges); UI verification via codex computer use.
+typecheck + `check-fixtures` gates; delegates author against this
+spec, each issue through its own lead and PR (`autopilot`); UI
+verification with OS-level input per AGENTS.md "Verify before you
+assert".

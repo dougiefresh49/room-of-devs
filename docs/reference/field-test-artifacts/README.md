@@ -1,4 +1,4 @@
-# retro-artifacts — reusable pieces cited by retro-orchestration.md
+# retro-artifacts: reusable pieces cited by [orchestration-field-test-2026-08.md](../orchestration-field-test-2026-08.md)
 
 Packaged for the multi-agent framework. Provenance per file:
 

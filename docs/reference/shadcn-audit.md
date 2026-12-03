@@ -2,6 +2,8 @@
 
 _Audited 2026-07-31 against `shadcn` CLI v4.16.1 (`@shadcn` registry, 61 `registry:ui` items)._
 
+> Dated 2026-07-31: the primitive counts below have drifted (`packages/ui/src/primitives/` has grown since). Re-run the audit before treating them as current.
+
 **Headline:** the repo vendors **8** shadcn primitives by hand in
 `packages/ui/src/primitives/`. **5 are live, 3 are dead.** There is **no
 `components.json` anywhere in the repo**, so the shadcn CLI is not wired up —

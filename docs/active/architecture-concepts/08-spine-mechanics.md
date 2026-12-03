@@ -49,7 +49,7 @@ flowchart TB
   classDef plumbing fill:#d4d4d8,stroke:#71717a,color:#1a1a1a
   classDef worker fill:#5eead4,stroke:#0f766e,color:#1a1a1a,stroke-dasharray:5 4
 
-  A["conclusions — PERMANENT, tiny<br/>ticket decisions · specs · STATUS · memory<br/>(a hard month ≈ dozens of closed issues — KBs)"]:::memory
+  A["conclusions: PERMANENT, tiny<br/>ticket decisions · specs · decisions.md · AGENTS.md<br/>(a hard month ≈ dozens of closed issues, KBs)"]:::memory
   B["working detail — lives with the ticket<br/>play-by-play trail, review notes<br/>settled ticket = free searchable archive, zero upkeep"]:::plumbing
   C["raw transcripts/logs — WEEKS, then pruned<br/>(daemon retention already does this: keep-50, log rotation)"]:::worker
   C -- "settle promotes what matters" --> B -- "decisions distill" --> A
@@ -82,23 +82,11 @@ index corrupts, rebuild it from the spine and lose nothing. Two gates:
 the measured trigger actually firing, and the known upstream bug
 (refutes not affecting vector-path ranking) reported/fixed first.
 
-## Validation status — half proven, and the next work item
+## Validation status
 
-**Proven by practice** (as a work surface): Rounds A/B executed from
-issues by fresh sessions; #73 itself ran from an issue + kickoff
-comment; delegates read/write via `gh` from worktrees.
-
-**Unproven** (as a queryable state store for the voice layer):
-
-1. Ticket states (`needs-feedback`, `plan-review`, …) aren't
-   machine-readable labels yet — they're prose.
-2. The tap-in bet is untested: can a flash-tier reader produce a good
-   "where are we?" from `gh issue list` + transcripts alone?
-3. Write-back freshness: threads currently write at round ends, not
-   continuously — a mid-flight tap-in today finds stale state.
-
-**The spine validation experiment** (cheap, contained, gates tap-in
-and watcher threads): define the state labels; run a flash-tier
-summarize of the live room from tracker output; grade its answers
-against ground truth; tighten write-back cadence if that's where it
-fails. This is the first concrete build item #73 produced.
+The validation ran: the `state/*` labels, the tap-in reader and the
+grading are recorded in [09-spine-validation.md](09-spine-validation.md),
+which also lists the follow-ups still open (Next-up parsing,
+`recommend`/`prioritize`). Claim-at-start (#75) fixed write-back
+freshness. The working rules
+are AGENTS.md "Claim before you start".

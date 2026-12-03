@@ -1,6 +1,7 @@
 # Current state: voice skin per worker
 
-What Room of Devs is **today**, drawn honestly (issue #73, deliverable 1).
+What Room of Devs was on **2026-07-28**, drawn honestly (issue #73, deliverable 1).
+A dated snapshot: the target that followed is [04](04-generalized-model.md) and [05](05-rooms-brains-sentinels.md).
 Legend: [00-legend.md](00-legend.md).
 
 The one-sentence truth: **every persona IS a heavy session.** Voice is a

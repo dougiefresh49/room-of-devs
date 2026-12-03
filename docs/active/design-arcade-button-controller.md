@@ -214,7 +214,7 @@ Each button has independent LED state. The Pi runs a simple async loop:
 
 ## Implementation Phases
 
-*(Superseded 2026-07-07: current phasing lives in docs/archive/plan-details-phase3-4.md — Phase 3a = encoder-direct HID input, Phase 3b = Pico-driven LEDs. Phases A-D below are the original Pi plan, kept for reference; the transport experiments in A/B are unnecessary on both current paths.)*
+*(Superseded 2026-07-07. Phase 3a, encoder-direct HID input, shipped as #16; Phase 3b, Pico-driven LEDs, is the open work in [STATUS.md](../STATUS.md) Next up. The archived `docs/archive/plan-details-phase3-4.md` is where that split was made. Phases A-D below are the original Pi plan, kept for reference; the transport experiments in A/B are unnecessary on both current paths.)*
 
 ### Phase A: Proof of Concept (1-2 hours)
 - Wire 2 buttons to Pi GPIO (one color + white)
