@@ -1,5 +1,7 @@
 # Character Agents Vision: Research & Ideas
 
+> Archived 2026-12-03 (#118): early research. Its Hermes router, SwiftBar menu and skip-Gemini ideas were not taken; the current product is AGENTS.md "What it is", and the conversational layer is `docs/active/design-conversational-layer.md`.
+
 *Research compiled 2026-05-20*
 
 ---

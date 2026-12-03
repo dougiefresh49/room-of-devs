@@ -15,7 +15,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/tts-dir.sh"
 CONFIG="$TTS_DIR/config.json"
 
 SOUND="${1:-default}"
-# SwiftBar-safe transport for names with spaces / specials (see plugin custom sound menu).
+# Safe transport for sound names with spaces / specials.
 if [[ "$SOUND" == B64:* ]]; then
     SOUND=$(python3 -c "
 import base64

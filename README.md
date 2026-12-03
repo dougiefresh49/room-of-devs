@@ -20,11 +20,11 @@ A macOS "room full of AI devs": every coding agent session (**Claude Code** or *
    - **Claude Code**: `Stop` hook in `~/.claude/settings.json` (reads transcript JSONL)
 2. A Node.js watcher daemon (`tts-server/`) picks up queue files. **Playback mode** (`playback_mode: auto | announce | silent`) controls what happens on arrival:
    - **auto** — synthesize and play immediately (legacy "Streaming on")
-   - **announce** — play a cached in-character chime and **raise a hand** (✋ in the menu / Room panel); no synthesis until you grant the floor
+   - **announce** — play a cached in-character chime and **raise a hand** (✋ in the Room panel and on the phone); no synthesis until you grant the floor
    - **silent** — queue only (legacy "Streaming off")
-3. In **announce** mode, granting the floor triggers synthesis: menu click, **ctrl+shift+g**, voice ("go ahead Donnie"), arcade button press, or Room panel click. A raised hand holds only the latest update — repeat arrivals supersede without stacking API cost.
-4. Text is processed through **Gemini** (converts markdown to natural speech with emotion tags, rewritten in the session's character voice) then synthesized via **ElevenLabs TTS** (eleven_v3 model) and streamed to `ffplay`.
-5. The **Room panel** (Room.app) shows raised hands, playback controls, voice assignment, and replay. (The old SwiftBar menu-bar plugin was retired in the Phase 6 legacy audit.)
+3. In **announce** mode, granting the floor triggers synthesis: a Room panel or phone tap, voice ("go ahead Donnie"), or an arcade button press. A raised hand holds only the latest update — repeat arrivals supersede without stacking API cost.
+4. Text is processed through **Gemini** (converts markdown to natural speech with emotion tags, rewritten in the session's character voice) then synthesized via **ElevenLabs TTS** (`eleven_v4` model) and streamed to `ffplay`.
+5. The **Room panel** (Room.app) shows raised hands, playback controls, voice assignment, and replay.
 6. Every playback is saved to `~/.cursor/tts/replay/` (last 20) so any message can be re-heard for free.
 
 Optional extras via Claude Code hooks: **dynamic prompt acknowledgments** (`UserPromptSubmit` → a short in-character "on it!" while the agent works) and **question readouts** (`AskUserQuestion` → the question is paraphrased aloud in character).
@@ -130,11 +130,11 @@ Edit `~/.cursor/tts/config.json`:
 
 | Key | Description |
 |-----|-------------|
-| **elevenlabs_voice_id** | Voice ID from your ElevenLabs account. Set via the Voice menu or Paste Voice ID. |
-| **elevenlabs_model_id** | ElevenLabs model (`eleven_v3` recommended). |
+| **elevenlabs_voice_id** | Voice ID from your ElevenLabs account. Set in `config.json`; per-session voices come from the character picker. |
+| **elevenlabs_model_id** | ElevenLabs model (`eleven_v4`, decisions row 35). Changes only on the owner's call. |
 | **gemini_model** | Gemini model for text preprocessing. Falls back to a local cleaner if unavailable. |
 | **default_speed** | Playback speed (0.75x–2.0x). ElevenLabs handles up to 1.2x natively; faster speeds add an `ffplay` atempo filter on top. |
-| **streaming_enabled** | Legacy shim — kept in sync with `playback_mode` (`true` = auto, `false` = silent). Prefer the Playback menu. |
+| **streaming_enabled** | Legacy shim — kept in sync with `playback_mode` (`true` = auto, `false` = silent). Prefer `playback_mode`. |
 | **playback_mode** | `auto` (play on arrival), `announce` (cached chime + hand raise; synthesize on grant), `silent` (queue only). Live — no restart. |
 | **dynamic_responses** | Prompt acknowledgments: `always` (Gemini-generated, in character), `cached` (free pre-generated phrases), `off`. |
 | **mic_device** | ffmpeg avfoundation input for push-to-talk (default `:default`; pin an index if the wrong mic is picked). |
@@ -144,42 +144,13 @@ Edit `~/.cursor/tts/config.json`:
 | **notification_sound** | `random_sfx` (ElevenLabs-generated), `default`, `none`, or any macOS alert sound name. |
 | **played_retention_count** | Max played files to keep before auto-cleanup (default 50). |
 
-## Menu Bar Controls
-
-| Section | Description |
-|---------|-------------|
-| **Play Latest** | Play the newest queued message (ctrl+shift+p) |
-| **Replay Last** | Re-play the most recent audio for free (ctrl+shift+r) |
-| **Go Ahead (next hand)** | Grant the floor to the oldest raised hand (ctrl+shift+g) |
-| **Raised Hands ✋** | Sessions waiting for the floor in announce mode. Click a name to grant; superseded-count chip when a hand was replaced. |
-| **Agent Messages** | Queued responses grouped by session. Shows session name for Claude Code, thread title for Cursor. Click to play; items show processing state while generating audio. |
-| **Recent Playback** | Last 20 played messages with session, character, and text preview. Click any to re-hear it — no API cost. |
-| **Voice** | Select from your ElevenLabs voices (My Voices / Library Voices), paste a custom voice ID, or refresh the voice cache. |
-| **Session Voices** | Assign different voices to different Claude Code sessions. Useful for distinguishing multiple concurrent sessions. |
-| **Speed** | Playback speed submenu (0.75x – 2.0x). |
-| **Notifications** | Toggle on/off. |
-| **Playback** | Three-way mode: Auto / Announce / Silent (supersedes the old Streaming toggle). |
-| **Notification Sound** | Random SFX, built-in macOS sounds, or custom sounds from `~/Library/Sounds`. Generate/regenerate SFX from here. |
-| **ElevenLabs** | Shows your plan, character usage, remaining credits, and reset date. |
-| **Debug / Logs** | Open config or log directory. |
-| **Listening** | Start/stop listening for new agent responses. |
-
-### Hotkeys
-
-| Shortcut | Action |
-|----------|--------|
-| **ctrl+shift+p** | Play latest queued message |
-| **ctrl+shift+r** | Replay last played message |
-| **ctrl+shift+g** | Go ahead — grant floor to next raised hand |
-| **ctrl+shift+space** | Pause / Resume playback |
-
 ## Text Processing Pipeline
 
 Raw agent responses go through two stages before synthesis:
 
 ### 1. Gemini Preprocessing (`tts-server/src/gemini.ts`)
 
-Converts developer-oriented markdown into natural spoken text with ElevenLabs v3 audio tags:
+Converts developer-oriented markdown into natural spoken text with ElevenLabs audio tags:
 
 - Removes code blocks, file paths, shell commands
 - Converts technical references to natural speech ("the Button component" instead of `src/components/Button.tsx`)
@@ -271,7 +242,7 @@ The tool can generate dynamic notification sounds via the ElevenLabs Sound Effec
 - **Random SFX mode**: Each notification plays a random pre-generated sound effect
 - **Categories**: boom, bram, fantasy, impact, weapon
 - **Cache**: 10 sounds stored in `~/.cursor/tts/sounds/default/`
-- **Generate**: From the menu: "Generate New SFX" or "Regenerate All SFX"
+- **Generate**: `./scripts/setup.sh --refresh-voices` (billable, opt-in)
 - **Themes**: Sound directory structured as `sounds/<theme>/` for future theme support (titanfall, tmnt, halo)
 
 ## File Layout
@@ -298,7 +269,7 @@ The tool can generate dynamic notification sounds via the ElevenLabs Sound Effec
   sounds/default/                   # cached notification SFX (.mp3)
   sounds/phrases/<voiceId>/         # cached ack + announce + grant phrases per voice
   cache/                            # voices.json, credits.json, titles/
-  icons/                            # TMNT menu bar and notification icons
+  icons/                            # TMNT notification icons
   scripts/                          # all scripts (deployed from repo)
   tts-server/                       # Node.js watcher daemon (synced from repo)
   logs/                             # hook.log, server.log
@@ -322,13 +293,12 @@ echo "Remember to update the API keys" | ~/.cursor/tts/scripts/enqueue_manual.sh
 
 ### Raycast Script Commands
 
-One Raycast script remains in `scripts/raycast/`:
+Two Raycast scripts live in `scripts/raycast/`:
 
 | Script | What it does |
 |--------|-------------|
 | `push-to-talk.sh` | Toggle push-to-talk (record → transcribe → route) |
-
-The rest were deleted in the Phase 6 legacy audit (git history has them).
+| `open-room-panel.sh` | Open the Room panel |
 
 ## Troubleshooting
 
@@ -339,7 +309,7 @@ The rest were deleted in the Phase 6 legacy audit (git history has them).
 - **Notification one message behind**: The ingest retries briefly for transcript flush timing. If still stale, check `hook.log` for what was extracted.
 - **Speed not working**: Speeds above 1.2x apply an `ffplay` atempo filter on top of ElevenLabs' native speed parameter
 - **Auto-play when Streaming shows Off**: fixed — the watcher now checks the flag live. If it recurs, check for a second watcher process (`pgrep -fl "src/index.ts"`).
-- **Double playback**: Processing markers in `.processing/` prevent the same message from being synthesized twice when clicking both notification and menu item
+- **Double playback**: Processing markers in `.processing/` prevent the same message from being synthesized twice when a message is granted twice (notification click plus panel tap)
 
 ### Custom Notifier App
 

@@ -30,7 +30,7 @@ LOG_FILE="$TTS_DIR/logs/hook.log"
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] hold_room: $*" >> "$LOG_FILE" 2>/dev/null || true; }
 
 # Current *effective* playback mode: explicit playback_mode, else derived from
-# streaming_enabled (mirrors config.ts effectivePlaybackMode / the SwiftBar plugin).
+# streaming_enabled (mirrors config.ts effectivePlaybackMode).
 effective_mode() {
     CONFIG="$CONFIG" python3 - <<'PY'
 import json, os

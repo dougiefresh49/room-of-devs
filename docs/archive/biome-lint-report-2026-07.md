@@ -1,3 +1,5 @@
+> Archived 2026-12-03 (#118): the 2026-07-27 baseline from #63, before any autofix. The numbers are not current; run `pnpm lint` for today's count.
+
 # Biome Lint Report (issue #63)
 
 Generated after initial `biome.json` setup, before any lint autofixes.

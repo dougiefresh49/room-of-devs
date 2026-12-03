@@ -1,7 +1,7 @@
 # Spec: Interpreter Stage 1 — PTT intent routing
 
-Status: **ready to build** — 2026-07-23. Implements Stage 1 of
-[design-conversational-layer.md](design-conversational-layer.md) (read its
+Status: **shipped** (written 2026-07-23 as the build plan; code in `tts-server/src/interpreter/`). Implements Stage 1 of
+[design-conversational-layer.md](../active/design-conversational-layer.md) (read its
 Architecture section first; this spec is the concrete build plan). Stage 1
 scope only: rule routing, LLM routing on miss, compound CommandPlans, the
 bound-target bypass fix, silent/cached acks. NO contextual Q&A

@@ -6,6 +6,8 @@ system) plus the full-stack audit it produced
 private and stays out of the repo. These are durable principles, not a spec —
 work items derived from them live in GitHub issues.
 
+> Dated 2026-07-27 principles note, kept because the field-test and study docs cite it. Where each idea landed: the four guard hooks are `scripts/hooks/` (wired in `.claude/settings.json`, listed in AGENTS.md "Things the model kept doing wrong"); the evidence bar is AGENTS.md "Verify before you assert"; the pinned reviewer is fleet's `reviewer` agent; the tracker is the `state/*` spine. Read those, not this, for current rules.
+
 ## The core principle: deterministic enforcement beats prompt rules
 
 Prompt-level rules (CLAUDE.md prose) degrade under long context, compaction,

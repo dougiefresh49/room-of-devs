@@ -1,6 +1,8 @@
 # Design: The Conversational Layer ("dev in the room")
 
-Status: **future direction, consensus v1** — 2026-07-21. Produced by a
+Status: **Stage 1 shipped** (the interpreter, `tts-server/src/interpreter/`, per
+`docs/shipped/spec-interpreter-stage1.md`); Stage 2 onward is open. Consensus v1,
+2026-07-21, produced by a
 three-model review (gpt-5.6, grok-4.5, fable-5: independent reports + full
 cross-exam; see `docs/archive/reviews/refactor-2026-07/v3-*.md`). This feature is
 built AFTER the UI refactor (`docs/shipped/spec-ui-refactor.md`); that spec carries

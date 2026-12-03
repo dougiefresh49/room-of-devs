@@ -77,11 +77,13 @@ behind it is fleet `docs/decisions.md` row 9.
 
 ## Repo-specific orchestration
 
-- In big multi-stage rounds the main session writes credit-guard-adjacent
-  edits itself.
+- Credit-guard-adjacent edits (the double-fire protections in AGENTS.md
+  "Things the model kept doing wrong") are written by the thread that
+  holds the issue's claim, never handed to a delegate.
 - Ideas go to `docs/reference/ideas-backlog.md`.
-- Before launching parallel lanes, read
-  `docs/reference/worktree-parallel-flow.md`.
+- Before working in a worktree or launching a lane, read
+  `docs/reference/worktree-parallel-flow.md` (one deploy target, the
+  mobile `dist/` rule, hot files).
 - A prompt for UI work states the shared-component requirement explicitly
   (AGENTS.md "Taste").
 - Probe cursor-agent with `agent -p -f "Reply with exactly: OK"` before a

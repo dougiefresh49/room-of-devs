@@ -1,3 +1,5 @@
+> Archived 2026-12-03 (#118): a finished 2026-07 cursor-agent brief, kept as history. Its spec now lives at `docs/archive/plan-details-phase3-4.md`; briefs today follow CLAUDE.md "Delegation mechanics".
+
 # Task: Tauri v2 panel scaffold + cards UI + WS client (GitHub issue #19, P4.2)
 
 Read docs/plan-details-phase3-4.md §4.5/§4.7 + file table (rev 3) — your spec. Rust stable 1.96.1 is installed (PATH: export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"). pnpm for everything.

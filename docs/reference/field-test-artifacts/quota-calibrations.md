@@ -4,6 +4,8 @@ place. Cited by retro §1 (model routing) and the spend/billing docs. -->
 
 # Quota calibrations (all recorded values)
 
+Measured in 2026-08 on the models named in each row (gpt-5.6 Sol, fable-5 and their peers). Read them as the field test's numbers, not as current quota for today's roster; `ai-usage` shows live usage.
+
 ## OpenAI / codex
 
 - **~55.7k gpt-5.6 Sol tokens ≈ 1% of the 7-day quota** (≈5.6M tokens per

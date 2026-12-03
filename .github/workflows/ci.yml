@@ -24,7 +24,8 @@ jobs:
 
       - run: pnpm check-fixtures
 
-      # lint joins once BIOME-LINT-REPORT.md debt is paid (~494 pre-existing errors).
+      # `pnpm lint` stays out of CI until its pre-existing errors are paid down
+      # (baseline: docs/archive/biome-lint-report-2026-07.md, ~494 errors).
       - run: pnpm format:check
 
       # Tailwind-merge position conflicts in primitive overrides (the

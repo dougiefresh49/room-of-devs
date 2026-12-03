@@ -19,8 +19,6 @@ pnpm exec tsx scripts/mock-live.ts down --all
 
 ## Lane 2: owner-approved bounded paid smoke
 
-CLAUDE.md’s policy says:
-
-> “To test live/call features end-to-end, spawn or reuse a dedicated team session on a cheap model (`sonnet`/`haiku` — e.g. in the agent-usage-bar project), keep its prompts short ("reply in one sentence"), cap a run at a handful of clips, and prefer delegating the whole interact→listen→verify→fix loop to codex computer use so the owner isn't the test rig.”
+The policy is AGENTS.md "Things the model kept doing wrong", the "Burning API credit to verify" bullet: a team session on a cheap model, one-sentence prompts, a handful of clips, codex driving the loop.
 
 This lane is only for synthesis behavior that the free lane cannot prove; it does not permit repeated or unbounded synthesis. Obtain owner approval before entering it.
