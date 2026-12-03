@@ -26,7 +26,7 @@ repo root that `setup.sh` recorded in `~/.cursor/tts/repo_root`.
   sign-off covers it.
 - Deploys run one at a time, since they all write the one install.
   Before starting one, check that no other is running (`pgrep -fl
-  'tts-server.sh|setup.sh|panel-dev-install.sh'` prints nothing) and
+  '[t]ts-server.sh|[s]etup.sh|[p]anel-dev-install.sh'` prints nothing) and
   wait if it does.
 
 ## Mechanics
@@ -65,9 +65,11 @@ artifact to fight over except the two below.
 ## Hot files
 
 Small shared surfaces that many features want to touch:
-`packages/protocol/src/*` (wire contract), `services/commands.ts`
-(command registry), `packages/ui/src/tokens.css` (color authority),
-`config.ts` (Config interface), `index.ts` (daemon wiring), `state.ts`.
+`packages/protocol/src/` (wire contract),
+`tts-server/src/services/commands.ts` (command registry),
+`packages/ui/src/tokens.css` (color authority), and in `tts-server/src/`
+`config.ts` (Config interface), `index.ts` (daemon wiring) and
+`state.ts`.
 
 - When two open issues need the same hot-file change, land that change
   in its own PR first and have both branch from it.
@@ -75,7 +77,8 @@ Small shared surfaces that many features want to touch:
   parses the new shape.
 - Before editing a hot file, check whether another open PR already
   changes it (`gh pr list --json number,files --jq '.[] |
-  select(any(.files[]; .path == "<file>")) | .number'`). If one does,
+  select(any(.files[]; .path | startswith("<path>"))) | .number'`,
+  with a full path from the list, or the directory for protocol). If one does,
   build on that PR's change once it lands rather than in parallel.
 - Conflicts elsewhere are resolved at rebase, not prevented by a file
   split. File-ownership lists are for mechanical cursor-agent lanes only

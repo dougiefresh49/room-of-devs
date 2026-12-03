@@ -133,7 +133,7 @@ Edit `~/.cursor/tts/config.json`:
 | **elevenlabs_voice_id** | Voice ID from your ElevenLabs account. Set in `config.json`; per-session voices come from the character picker. |
 | **elevenlabs_model_id** | ElevenLabs model (`eleven_v4`, decisions row 35). Changes only on the owner's call. |
 | **gemini_model** | Gemini model for text preprocessing. Falls back to a local cleaner if unavailable. |
-| **default_speed** | Playback speed (0.75x–2.0x). `eleven_v4` ignores ElevenLabs' speed parameter, so the whole speed comes from playback (`ffplay` atempo on the Mac, `playbackRate` on the phone); older models bake in up to 1.2x (`tts-server/src/tts-speed.ts`). |
+| **default_speed** | Playback speed (0.75x to 2.0x). `eleven_v4` ignores ElevenLabs' speed parameter, so the whole speed comes from playback (`ffplay` atempo on the Mac, `playbackRate` on the phone); older models bake in up to 1.2x (`tts-server/src/tts-speed.ts`). |
 | **streaming_enabled** | Legacy shim, kept in sync with `playback_mode` (`true` = auto, `false` = silent). Prefer `playback_mode`. |
 | **playback_mode** | `auto` (play on arrival), `announce` (cached chime + hand raise; synthesize on grant), `silent` (queue only). Live — no restart. |
 | **dynamic_responses** | Prompt acknowledgments: `always` (Gemini-generated, in character), `cached` (free pre-generated phrases), `off`. |
