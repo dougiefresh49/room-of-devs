@@ -19,16 +19,19 @@ repo root that `setup.sh` recorded in `~/.cursor/tts/repo_root`.
 
 - Nobody restarts the daemon, runs `setup.sh`, or writes into
   `~/.cursor/tts/` from a worktree.
-- A lead deploys after its PR merges, as part of what its issue owes,
-  from the main checkout, which must be clean, on `main` and at or
-  after the merge commit. If it is behind, fast-forward it first
-  (`git -C <main checkout> pull --ff-only`, AGENTS.md standing
-  sign-offs); a dirty checkout or one off `main` is the owner's, so
-  stop and report it.
-- Deploys run one at a time, since they all write the one install.
-  Before starting one, check that no other is running (`pgrep -fl
-  '[t]ts-server.sh|[s]etup.sh|[p]anel-dev-install.sh'` prints nothing) and
-  wait if it does.
+- A lead deploys after its PR merges, as part of what its issue owes.
+  Deploys run one at a time, since they all write the one install, and
+  the fast-forward below is part of the deploy. In order:
+  1. Wait until no other deploy is running: `pgrep -fl
+     '[t]ts-server.sh|[s]etup.sh|[p]anel-dev-install.sh'` prints nothing.
+  2. Check the main checkout is clean, on `main` and not ahead of
+     `origin/main`. Anything else is the owner's work: stop and report
+     it.
+  3. `git -C <main checkout> pull --ff-only` (AGENTS.md standing
+     sign-offs). The checkout is now at or after your merge commit and
+     carries every change merged before it; that is the normal deploy.
+  4. Run the layer's deploy command. Its prod-watch `$C` is the
+     checkout's HEAD after the pull.
 
 ## Mechanics
 

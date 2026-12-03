@@ -426,7 +426,10 @@ Standing sign-offs (config; each names the mutation and its limit):
   (`docs/reference/worktree-parallel-flow.md`), with its command under
   "Surfaces and verification", relaunching Room.app included. Right
   before deploying your own merged change, `git -C <main checkout> pull
-  --ff-only`, only when that checkout is clean and on `main`.
+  --ff-only`, only when that checkout is clean, on `main`, not ahead of
+  `origin/main`, and no other deploy is running (order in
+  `worktree-parallel-flow.md`). A restart that carries other merged
+  changes along with yours is still your deploy.
   `setup.sh --refresh-voices` is billable and stays opt-in.
 - Launching the app, screenshots and one short test clip.
 - `pnpm docs:publish` after a shipped round.

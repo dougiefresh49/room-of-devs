@@ -60,7 +60,9 @@ git show "${C:?}:packages/mobile/dist/index.html" > "$D/want" && auth | curl -fs
 A restart copies the checkout named in `~/.cursor/tts/repo_root` as it
 stands, without pulling, so a checkout behind `origin/main` rolls the daemon
 back. Before one, record the first command's output and
-check that the second prints `$C`.
+check that the second prints `$C`. After a lead's fast-forward
+(`worktree-parallel-flow.md`), `$C` is the checkout's HEAD after the
+pull, which may be past the lead's own merge commit.
 
 ```bash
 TZ=UTC ps -o pid,lstart,command -p "$(cat ~/.cursor/tts/.tts-server.pid)"
