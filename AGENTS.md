@@ -424,7 +424,9 @@ GOOD:
 Standing sign-offs (config; each names the mutation and its limit):
 - Deploying the layer you changed, from the main checkout only
   (`docs/reference/worktree-parallel-flow.md`), with its command under
-  "Surfaces and verification", relaunching Room.app included.
+  "Surfaces and verification", relaunching Room.app included. Right
+  before deploying your own merged change, `git -C <main checkout> pull
+  --ff-only`, only when that checkout is clean and on `main`.
   `setup.sh --refresh-voices` is billable and stays opt-in.
 - Launching the app, screenshots and one short test clip.
 - `pnpm docs:publish` after a shipped round.
@@ -627,5 +629,5 @@ GOOD (room-of-devs #83, 2026-08-31, the claim comment as written):
 - `docs/decisions.md` is the parking lot for open/assumed questions and new owner calls (fleet `decision-record` skill): write the row when a call resolves, never edit an accepted row, supersede it.
 - `docs/active/` unbuilt specs; `docs/shipped/` specs whose feature landed (move it there, log it in STATUS); `docs/archive/` superseded material (a one-line pointer banner at the top says what replaced it); `docs/reference/` evergreen (check `ideas-backlog.md` before proposing "new" ideas; `testing-live-mode.md`, `worktree-parallel-flow.md`).
 - The GitHub wiki stays unused: docs live in-tree so delegates can read them from any worktree.
-- GitHub issues are the spine: start fix work from `gh issue view`. The owner reads from the GitHub mobile app, so offer to push when a round lands. `pnpm docs:publish` after a shipped round renders STATUS and `active/` to the owner's phone-viewable Postplan draft (no API cost).
+- GitHub issues are the spine: start fix work from `gh issue view`. The owner reads from the GitHub mobile app, so a round lands as a pushed PR ("ship it" / "ship to green" in the glossary). `pnpm docs:publish` after a shipped round renders STATUS and `active/` to the owner's phone-viewable Postplan draft (no API cost).
 - Claim-at-start: the "Claim before you start" section above, instantiated from fleet `corefiles/AGENTS-base.md` (github.com/dougiefresh49/fleet; the `sync-corefiles` skill re-applies it when fleet changes it; origin #75, decisions row 29, marker #83). Repo specifics: tap-in joins live threads to claimed tickets on the sid, `pnpm spine-lint` runs `tts-server/scripts/spine-lint.ts` in CI, and that script and `spine-claim.ts` are exact copies of fleet's (fleet `scripts/`), kept in step by the check in dougiefresh49/fleet#143 once it lands.

@@ -21,9 +21,10 @@ repo root that `setup.sh` recorded in `~/.cursor/tts/repo_root`.
   `~/.cursor/tts/` from a worktree.
 - A lead deploys after its PR merges, as part of what its issue owes,
   from the main checkout, which must be clean, on `main` and at or
-  after the merge commit. If it is behind, fast-forwarding it is git in another
-  checkout (AGENTS.md "The config-mutation gate"): ask, unless a standing
-  sign-off covers it.
+  after the merge commit. If it is behind, fast-forward it first
+  (`git -C <main checkout> pull --ff-only`, AGENTS.md standing
+  sign-offs); a dirty checkout or one off `main` is the owner's, so
+  stop and report it.
 - Deploys run one at a time, since they all write the one install.
   Before starting one, check that no other is running (`pgrep -fl
   '[t]ts-server.sh|[s]etup.sh|[p]anel-dev-install.sh'` prints nothing) and
