@@ -20,10 +20,14 @@ repo root that `setup.sh` recorded in `~/.cursor/tts/repo_root`.
 - Nobody restarts the daemon, runs `setup.sh`, or writes into
   `~/.cursor/tts/` from a worktree.
 - A lead deploys after its PR merges, as part of what its issue owes,
-  from the main checkout, which must be clean, on `main` and at the
-  merge commit. If it is behind, fast-forwarding it is git in another
+  from the main checkout, which must be clean, on `main` and at or
+  after the merge commit. If it is behind, fast-forwarding it is git in another
   checkout (AGENTS.md "The config-mutation gate"): ask, unless a standing
   sign-off covers it.
+- Deploys run one at a time, since they all write the one install.
+  Before starting one, check that no other is running (`pgrep -fl
+  'tts-server.sh|setup.sh|panel-dev-install.sh'` prints nothing) and
+  wait if it does.
 
 ## Mechanics
 
@@ -46,11 +50,11 @@ artifact to fight over except the two below.
 ## The two artifact rules
 
 1. **`packages/mobile/dist/` is committed, and only a PR that changes
-   mobile source rebuilds it.** Run `pnpm --filter @room/mobile build` as
+   what it bundles rebuilds it**: mobile source or a workspace package
+   it imports (`@room/protocol`, `@room/room-client`, `@room/ui`). Run `pnpm --filter @room/mobile build` as
    the PR's last commit, after rebasing onto current `main`. On a `dist/`
    conflict, never hand-merge the hash-named bundles: take `main`'s
-   `dist/`, rebase, rebuild. A PR that doesn't touch mobile source never
-   commits `dist/` changes.
+   `dist/`, rebase, rebuild. Any other PR never commits `dist/` changes.
 2. **Panel bundles are never built in a worktree for install.** `pnpm
    tauri dev` from a worktree is fine for HMR-driven UI work (a local dev
    window, not the installed Room.app), but it shares the real daemon's
@@ -69,7 +73,11 @@ Small shared surfaces that many features want to touch:
   in its own PR first and have both branch from it.
 - Protocol changes stay additive, so an older daemon or client still
   parses the new shape.
-- Otherwise conflicts are resolved at rebase, not prevented by a file
+- Before editing a hot file, check whether another open PR already
+  changes it (`gh pr list --json number,files --jq '.[] |
+  select(any(.files[]; .path == "<file>")) | .number'`). If one does,
+  build on that PR's change once it lands rather than in parallel.
+- Conflicts elsewhere are resolved at rebase, not prevented by a file
   split. File-ownership lists are for mechanical cursor-agent lanes only
   (CLAUDE.md "Delegation mechanics").
 

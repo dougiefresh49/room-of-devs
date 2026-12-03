@@ -77,8 +77,8 @@ behind it is fleet `docs/decisions.md` row 9.
 
 ## Repo-specific orchestration
 
-- Credit-guard-adjacent edits (the double-fire protections in AGENTS.md
-  "Things the model kept doing wrong") are written by the thread that
+- Credit-guard-adjacent edits (the double-fire protections and credit
+  caps in AGENTS.md "Things the model kept doing wrong") are written by the thread that
   holds the issue's claim, never handed to a delegate.
 - Ideas go to `docs/reference/ideas-backlog.md`.
 - Before working in a worktree or launching a lane, read

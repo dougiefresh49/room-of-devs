@@ -20,9 +20,9 @@ A macOS "room full of AI devs": every coding agent session (**Claude Code** or *
    - **Claude Code**: `Stop` hook in `~/.claude/settings.json` (reads transcript JSONL)
 2. A Node.js watcher daemon (`tts-server/`) picks up queue files. **Playback mode** (`playback_mode: auto | announce | silent`) controls what happens on arrival:
    - **auto** — synthesize and play immediately (legacy "Streaming on")
-   - **announce** — play a cached in-character chime and **raise a hand** (✋ in the Room panel and on the phone); no synthesis until you grant the floor
+   - **announce**: play a cached in-character chime and **raise a hand** (✋ in the Room panel and on the phone); no synthesis until you grant the floor
    - **silent** — queue only (legacy "Streaming off")
-3. In **announce** mode, granting the floor triggers synthesis: a Room panel or phone tap, voice ("go ahead Donnie"), or an arcade button press. A raised hand holds only the latest update — repeat arrivals supersede without stacking API cost.
+3. In **announce** mode, granting the floor triggers synthesis: a Room panel or phone tap, voice ("go ahead Donnie"), or an arcade button press. A raised hand holds only the latest update; repeat arrivals supersede without stacking API cost.
 4. Text is processed through **Gemini** (converts markdown to natural speech with emotion tags, rewritten in the session's character voice) then synthesized via **ElevenLabs TTS** (`eleven_v4` model) and streamed to `ffplay`.
 5. The **Room panel** (Room.app) shows raised hands, playback controls, voice assignment, and replay.
 6. Every playback is saved to `~/.cursor/tts/replay/` (last 20) so any message can be re-heard for free.
@@ -133,8 +133,8 @@ Edit `~/.cursor/tts/config.json`:
 | **elevenlabs_voice_id** | Voice ID from your ElevenLabs account. Set in `config.json`; per-session voices come from the character picker. |
 | **elevenlabs_model_id** | ElevenLabs model (`eleven_v4`, decisions row 35). Changes only on the owner's call. |
 | **gemini_model** | Gemini model for text preprocessing. Falls back to a local cleaner if unavailable. |
-| **default_speed** | Playback speed (0.75x–2.0x). ElevenLabs handles up to 1.2x natively; faster speeds add an `ffplay` atempo filter on top. |
-| **streaming_enabled** | Legacy shim — kept in sync with `playback_mode` (`true` = auto, `false` = silent). Prefer `playback_mode`. |
+| **default_speed** | Playback speed (0.75x–2.0x). `eleven_v4` ignores ElevenLabs' speed parameter, so the whole speed comes from playback (`ffplay` atempo on the Mac, `playbackRate` on the phone); older models bake in up to 1.2x (`tts-server/src/tts-speed.ts`). |
+| **streaming_enabled** | Legacy shim, kept in sync with `playback_mode` (`true` = auto, `false` = silent). Prefer `playback_mode`. |
 | **playback_mode** | `auto` (play on arrival), `announce` (cached chime + hand raise; synthesize on grant), `silent` (queue only). Live — no restart. |
 | **dynamic_responses** | Prompt acknowledgments: `always` (Gemini-generated, in character), `cached` (free pre-generated phrases), `off`. |
 | **mic_device** | ffmpeg avfoundation input for push-to-talk (default `:default`; pin an index if the wrong mic is picked). |
@@ -242,7 +242,7 @@ The tool can generate dynamic notification sounds via the ElevenLabs Sound Effec
 - **Random SFX mode**: Each notification plays a random pre-generated sound effect
 - **Categories**: boom, bram, fantasy, impact, weapon
 - **Cache**: 10 sounds stored in `~/.cursor/tts/sounds/default/`
-- **Generate**: `./scripts/setup.sh --refresh-voices` (billable, opt-in)
+- **Generate**: `./scripts/setup.sh --refresh-voices` fills the cache when fewer than 5 are cached; `~/.cursor/tts/scripts/generate_sfx.sh --force` regenerates all of them (both billable)
 - **Themes**: Sound directory structured as `sounds/<theme>/` for future theme support (titanfall, tmnt, halo)
 
 ## File Layout
@@ -307,7 +307,7 @@ Two Raycast scripts live in `scripts/raycast/`:
 - **Hook not firing (Cursor)**: Verify `~/.cursor/hooks.json` exists and Cursor is restarted
 - **Hook not firing (Claude Code)**: Check `~/.claude/settings.json` has the Stop hook. Start a new session after changing hook config.
 - **Notification one message behind**: The ingest retries briefly for transcript flush timing. If still stale, check `hook.log` for what was extracted.
-- **Speed not working**: Speeds above 1.2x apply an `ffplay` atempo filter on top of ElevenLabs' native speed parameter
+- **Speed not working**: on `eleven_v4` all speed is applied at playback (`ffplay` atempo / phone `playbackRate`); see `tts-server/src/tts-speed.ts`
 - **Auto-play when Streaming shows Off**: fixed — the watcher now checks the flag live. If it recurs, check for a second watcher process (`pgrep -fl "src/index.ts"`).
 - **Double playback**: Processing markers in `.processing/` prevent the same message from being synthesized twice when a message is granted twice (notification click plus panel tap)
 

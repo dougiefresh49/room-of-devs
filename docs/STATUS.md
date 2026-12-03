@@ -22,8 +22,9 @@ Live list: `gh issue list --label state/needs-feedback` (and
 The queue is the open issues on `state/open`; the `autopilot` skill
 launches a lead per issue. Larger threads with no single issue yet:
 
-1. Framework build: work backwards from the RIG prototype
-   ([spec-rig-prototype.md](active/spec-rig-prototype.md)) to the daemon
+1. RIG prototype follow-ups per
+   [spec-rig-prototype.md](active/spec-rig-prototype.md), then the
+   framework build: work backwards from the prototype to the daemon
    and wire changes, then the shared mobile/desktop component refactor
    ([design-ui-target.md](active/design-ui-target.md)). #68 (UI
    consolidation round 2) waits on plan review.
@@ -35,15 +36,19 @@ launches a lead per issue. Larger threads with no single issue yet:
 4. Arcade buttons Phase 3b, Pico-driven LED feedback
    ([design-arcade-button-controller.md](active/design-arcade-button-controller.md));
    3a HID input shipped (#16).
-5. Small daemon fixes in the backlog: the cross-persona spawn race and
+5. Rules hierarchy pass: run Lauren Tan's hierarchy over the AGENTS.md
+   rules that are still prose only (playback-state mutation during
+   tests, deploy step per layer).
+6. Small daemon fixes in the backlog: the cross-persona spawn race and
    subagent-finish announce filtering
    ([ideas-backlog.md](reference/ideas-backlog.md)).
 
 ## Someday
 
 See [reference/ideas-backlog.md](reference/ideas-backlog.md): cmux
-evaluation, Android wrapper app, mobile lip-sync, multi-agent conference mode, Donnie avatar
-art cleanup, theme switching, the 10,000-ft view, and more.
+evaluation, Android wrapper app, mobile lip-sync, multi-agent
+conference mode, Donnie avatar art cleanup, theme switching, the
+10,000-ft view, and more.
 
 ## Recently shipped
 
@@ -52,8 +57,8 @@ art cleanup, theme switching, the 10,000-ft view, and more.
 | 2026-12-03 | **Stale docs and patterns purged (#118)**: worktree-parallel-flow now points at `autopilot` for the round shape (#115 absorbed); STATUS, README and the active design docs refreshed; dead briefs and reports archived. |
 | 2026-11-25 to 12-03 | **Corefiles on fleet's templates** (#87, #103, #105, #111, #116): AGENTS.md rebuilt from fleet's base, the model table replaced by roster overrides, spine scripts replaced with fleet's copies, `gear/*` dropped (#109, decisions row 39), prod-watch addresses filled (#107). |
 | 2026-11-10 | **T3 cards survive the `t3-code` entrypoint (#100)**: idle teardown no longer drops them. |
-| 2026-10-03 | **eleven_v4 + gemini-3.5-flash-lite (#93)**: decisions rows 35-36. |
 | 2026-10-04 | **Project voices + car grouped by project (#97)**: each project picks a voice from the mobile app (comic-reader → Michelangelo, cursor-read-aloud → Donatello, fleet → Karai); the car home screen is one tile per project with active sessions, each opening an album-style thread list with a Working/Done/Error second line that refreshes in place. Car speed setting is now the speed heard; re-tapping a paused thread resumes a seekable clip. The daemon reads T3 Code's v2 store (`statev2.sqlite`), so settled threads leave the room and T3 titles resolve again. Owner-verified in the car. Chime follow-up: #99. |
+| 2026-10-03 | **eleven_v4 + gemini-3.5-flash-lite (#93)**: decisions rows 35-36. |
 | 2026-09-28 | **Android Auto app, phase 1 (#85)**: Room grid in the car, tap a tile to hear its update, clips stream live at the daemon's tempo, T3 tiles show thread title and project. Owner-verified in the car; install from the rolling [android-dev](https://github.com/dougiefresh49/room-of-devs/releases/tag/android-dev) prerelease. Voice reply (phase 2) on hold. |
 | 2026-09-26 | **Raph v3 removed from the room**: the `66KaORPuFP0qLgNZk7im` entry deleted from `~/.cursor/tts/characters.json` (and the gitignored repo seed), daemon restarted; "Raphael" resolves to Raph v2 again. The EL voice itself is untouched (still holds a slot). |
 | 2026-08-31 | **Claim-at-start shipped (#75)**: threads claim their ticket before working (`state/working` + a one-line claim comment, cleared at settle; protocol in AGENTS.md and architecture-concepts 08); `pnpm spine-lint` enforces one `state/*` label per open issue in CI; the tap-in digest attributes each in-flight ticket via its claim comment and reads last substantive activity, never `updatedAt`. Acceptance passed on the paid run (tap-in named #75 as the in-flight ticket with its claim, $0.0018), so watcher threads are un-gated per decisions row 29; structured claim markers (session-to-ticket join, claim trust) follow as #83. |

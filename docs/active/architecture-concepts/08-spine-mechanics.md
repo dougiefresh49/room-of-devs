@@ -49,7 +49,7 @@ flowchart TB
   classDef plumbing fill:#d4d4d8,stroke:#71717a,color:#1a1a1a
   classDef worker fill:#5eead4,stroke:#0f766e,color:#1a1a1a,stroke-dasharray:5 4
 
-  A["conclusions — PERMANENT, tiny<br/>ticket decisions · specs · decisions.md · AGENTS.md<br/>(a hard month ≈ dozens of closed issues — KBs)"]:::memory
+  A["conclusions: PERMANENT, tiny<br/>ticket decisions · specs · decisions.md · AGENTS.md<br/>(a hard month ≈ dozens of closed issues, KBs)"]:::memory
   B["working detail — lives with the ticket<br/>play-by-play trail, review notes<br/>settled ticket = free searchable archive, zero upkeep"]:::plumbing
   C["raw transcripts/logs — WEEKS, then pruned<br/>(daemon retention already does this: keep-50, log rotation)"]:::worker
   C -- "settle promotes what matters" --> B -- "decisions distill" --> A
@@ -84,7 +84,9 @@ the measured trigger actually firing, and the known upstream bug
 
 ## Validation status
 
-Resolved. The `state/*` labels, the tap-in reader and the grading run
-are recorded in [09-spine-validation.md](09-spine-validation.md), and
-claim-at-start (#75) fixed write-back freshness. The working rules
+The validation ran: the `state/*` labels, the tap-in reader and the
+grading are recorded in [09-spine-validation.md](09-spine-validation.md),
+which also lists the follow-ups still open (Next-up parsing,
+`recommend`/`prioritize`). Claim-at-start (#75) fixed write-back
+freshness. The working rules
 are AGENTS.md "Claim before you start".
