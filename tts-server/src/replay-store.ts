@@ -13,6 +13,7 @@ import {
 import { TTS_DIR, STATE_DIR } from "./config.js";
 import { log } from "./logger.js";
 import { residualTempo } from "./tts-speed.js";
+import { archiveReplay } from "./replay-archive.js";
 import { join } from "path";
 import type { AlignmentTuples } from "./protocol/index.js";
 import type { PlaybackContext } from "./now-playing.js";
@@ -92,6 +93,7 @@ export function saveReplayFile(
         JSON.stringify(meta, null, 2),
       );
     }
+    archiveReplay(REPLAY_DIR, filename, meta);
     pruneReplayDir();
     log("audio", `Saved replay: ${filename} (${(total / 1024).toFixed(1)} KB)`);
     return filename;
@@ -171,6 +173,7 @@ export function openReplayWriter(queueFile: string, meta?: ReplayMeta): ReplayWr
                 writeFileSync(tmp, JSON.stringify(finalMeta, null, 2));
                 renameSync(tmp, join(REPLAY_DIR, filename.replace(".mp3", ".json")));
               }
+              archiveReplay(REPLAY_DIR, filename, finalMeta ?? meta);
               pruneReplayDir();
               log("audio", `Saved replay: ${filename} (${(total / 1024).toFixed(1)} KB)`);
               res(filename);
