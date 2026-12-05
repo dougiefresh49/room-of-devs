@@ -24,18 +24,15 @@ export function archiveReplay(replayDir: string, filename: string, meta?: Replay
   const folder = meta?.character ? ARCHIVED[meta.character] : undefined;
   if (!folder) return;
   try {
-    // filename is `<iso-ts>_<label>.mp3`; the timestamp alone names the archive
-    // copy, falling back to the full name if two saves share a millisecond.
+    // filename is `<iso-ts>_<label>.mp3`. The label is a truncated queue path
+    // and the same for every item, so the timestamp alone is the identity
+    // (replay/ itself relies on it) and names the archive copy.
     const stamp = filename.split("_")[0];
     const dir = join(SPOOL_DIR, folder, stamp.slice(0, 7));
     mkdirSync(dir, { recursive: true });
-    let base = stamp;
-    // Spool only: timestamps only move forward, so an older file on the drive
-    // cannot share this name, and the drive stays off the save path.
-    if (existsSync(join(dir, `${base}.mp3`))) base = filename.replace(/\.mp3$/, "");
-    linkSync(join(replayDir, filename), join(dir, `${base}.mp3`));
+    linkSync(join(replayDir, filename), join(dir, `${stamp}.mp3`));
     const sidecar = join(replayDir, filename.replace(/\.mp3$/, ".json"));
-    if (existsSync(sidecar)) copyFileSync(sidecar, join(dir, `${base}.json`));
+    if (existsSync(sidecar)) copyFileSync(sidecar, join(dir, `${stamp}.json`));
   } catch (err: any) {
     log("audio", `Archive spool failed for ${filename}: ${err.message}`);
   }
@@ -71,14 +68,13 @@ async function syncPath(p: string, flags: string): Promise<void> {
   }
 }
 
-// link() fails with EEXIST instead of replacing, so a rare same-millisecond
-// name clash keeps both clips (the second gets a suffix).
+// link() fails with EEXIST instead of replacing. A name already on the drive
+// means this clip was placed by an earlier, interrupted drain: keep that one.
 async function placeNoClobber(part: string, dest: string): Promise<void> {
   try {
     await fsp.link(part, dest);
   } catch (err: any) {
     if (err.code !== "EEXIST") throw err;
-    await fsp.link(part, dest.replace(/(\.\w+)$/, `-${process.pid}-${Date.now()}$1`));
   }
   await fsp.unlink(part);
 }
