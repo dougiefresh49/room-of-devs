@@ -71,6 +71,18 @@ async function syncPath(p: string, flags: string): Promise<void> {
   }
 }
 
+// link() fails with EEXIST instead of replacing, so a rare same-millisecond
+// name clash keeps both clips (the second gets a suffix).
+async function placeNoClobber(part: string, dest: string): Promise<void> {
+  try {
+    await fsp.link(part, dest);
+  } catch (err: any) {
+    if (err.code !== "EEXIST") throw err;
+    await fsp.link(part, dest.replace(/(\.\w+)$/, `-${process.pid}-${Date.now()}$1`));
+  }
+  await fsp.unlink(part);
+}
+
 let draining = false;
 let rerun = false;
 
@@ -102,8 +114,9 @@ async function drainSpool(): Promise<void> {
         await syncPath(part, "r+");
         const [s, d] = await Promise.all([fsp.stat(src), fsp.stat(part)]);
         if (s.size !== d.size) throw new Error(`size mismatch on ${rel}`);
-        await fsp.rename(part, dest);
-        await syncPath(join(dest, ".."), "r");
+        await placeNoClobber(part, dest);
+        // Best effort: some filesystems refuse fsync on a directory.
+        await syncPath(join(dest, ".."), "r").catch(() => {});
         await fsp.unlink(src);
         moved++;
       }
