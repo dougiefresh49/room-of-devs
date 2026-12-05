@@ -30,9 +30,9 @@ export function archiveReplay(replayDir: string, filename: string, meta?: Replay
     const dir = join(SPOOL_DIR, folder, stamp.slice(0, 7));
     mkdirSync(dir, { recursive: true });
     let base = stamp;
-    if (existsSync(join(dir, `${base}.mp3`)) || existsSync(join(DEST_DIR, folder, stamp.slice(0, 7), `${base}.mp3`))) {
-      base = filename.replace(/\.mp3$/, "");
-    }
+    // Spool only: timestamps only move forward, so an older file on the drive
+    // cannot share this name, and the drive stays off the save path.
+    if (existsSync(join(dir, `${base}.mp3`))) base = filename.replace(/\.mp3$/, "");
     linkSync(join(replayDir, filename), join(dir, `${base}.mp3`));
     const sidecar = join(replayDir, filename.replace(/\.mp3$/, ".json"));
     if (existsSync(sidecar)) copyFileSync(sidecar, join(dir, `${base}.json`));
@@ -60,6 +60,17 @@ async function driveMounted(): Promise<boolean> {
   }
 }
 
+// fsync (plain, not F_FULLFSYNC: Node has no binding; a drive pulled without
+// eject can still lose the last write).
+async function syncPath(p: string, flags: string): Promise<void> {
+  const fh = await fsp.open(p, flags);
+  try {
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+}
+
 let draining = false;
 let rerun = false;
 
@@ -83,16 +94,16 @@ async function drainSpool(): Promise<void> {
         const src = join(SPOOL_DIR, rel);
         const dest = join(DEST_DIR, rel);
         await fsp.mkdir(join(dest, ".."), { recursive: true });
-        await fsp.copyFile(src, dest);
-        // Flush to the drive before dropping the spool copy (unplug without eject).
-        const fh = await fsp.open(dest, "r+");
-        try {
-          await fh.sync();
-        } finally {
-          await fh.close();
-        }
-        const [s, d] = await Promise.all([fsp.stat(src), fsp.stat(dest)]);
+        // Copy to a per-process temp name, flush, then rename into place: a
+        // `once` process and the daemon can drain together, and a copier killed
+        // mid-write must leave a stray .part, never a truncated archive file.
+        const part = `${dest}.${process.pid}.part`;
+        await fsp.copyFile(src, part);
+        await syncPath(part, "r+");
+        const [s, d] = await Promise.all([fsp.stat(src), fsp.stat(part)]);
         if (s.size !== d.size) throw new Error(`size mismatch on ${rel}`);
+        await fsp.rename(part, dest);
+        await syncPath(join(dest, ".."), "r");
         await fsp.unlink(src);
         moved++;
       }
