@@ -55,6 +55,7 @@ import {
 import { emitNotice } from "./services/commands.js";
 import { bumpSnapshot } from "./state-watch.js";
 import { log } from "./logger.js";
+import { startArchiveDrain } from "./replay-archive.js";
 
 loadEnv();
 
@@ -504,6 +505,9 @@ if (loadConfig().dnd_auto) startDnd();
 
 // Live-mode transcript tailer — no-op while live_sessions.json is empty.
 startLiveTail();
+
+// Replay archive (#127): move spooled Mikey/Donnie clips to the external drive.
+startArchiveDrain();
 
 // Conversational interpreter (Stage 1) — PTT intent file watcher.
 if (loadConfig().interpreter_enabled) startInterpreter();
