@@ -35,14 +35,19 @@ export type ProjectHue = (typeof PROJECT_HUES)[number];
  * `cursor-read-aloud` → CA, `fleet` → FT. No letters or digits at all → "PR".
  */
 export function projectMonogram(name: string): string {
-  const words = name.normalize("NFKC").trim().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const words =
+    name
+      .normalize("NFKC")
+      .trim()
+      .match(/[\p{L}\p{N}]+/gu) ?? [];
   const first = words[0];
   if (!first) return "PR";
   const chars = Array.from(first);
   const lead = chars[0]!;
   const digit = chars.slice(1).find((ch) => /\p{N}/u.test(ch));
   const second =
-    digit ?? (words.length > 1 ? Array.from(words[words.length - 1]!)[0]! : chars[chars.length - 1]!);
+    digit ??
+    (words.length > 1 ? Array.from(words[words.length - 1]!)[0]! : chars[chars.length - 1]!);
   return upperInitial(lead) + upperInitial(second);
 }
 
