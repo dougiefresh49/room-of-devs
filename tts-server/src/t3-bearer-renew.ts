@@ -159,8 +159,7 @@ export async function checkT3BearerRenewal(opts: RenewOptions = {}): Promise<Ren
     const after = t3BearerState();
     // Judge by the file: a script that exited 0 but left no readable, fresh
     // expiry is a failure (an undecodable token would otherwise read "not due").
-    const renewed =
-      after.present && after.expMs !== null && after.expMs - now >= RENEW_WINDOW_MS;
+    const renewed = after.present && after.expMs !== null && after.expMs - now >= RENEW_WINDOW_MS;
     if (renewed) {
       log("t3-renew", `T3 reply bearer renewed; expires ${centralTime(after.expMs!)}`);
       return "renewed";
