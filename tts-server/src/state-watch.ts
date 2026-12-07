@@ -409,14 +409,19 @@ function countFailedItems(): number {
 }
 
 /**
+ * Settled sessions whose record has no project -> their T3 project, and when
+ * it was looked up. A found project is kept; a null (no T3 row, or the query
+ * failed) is retried after SETTLED_PROJECT_RETRY_MS.
+ */
+const settledProjectMemo = new Map<string, { project: string | null; at: number }>();
+const SETTLED_PROJECT_RETRY_MS = 5 * 60_000;
+
+/**
  * Settled T3 threads for the phone's Settled tab (#134), read from the one
  * settled record (#102). Bounded by that record's 3-day TTL, no count cap;
  * newest cleanedAt first. A session with a card in the room is left out: a
  * restored card belongs on Active.
  */
-/** Settled sessions whose record has no project -> their T3 project (null when T3 can't say). */
-const settledProjectMemo = new Map<string, string | null>();
-
 function buildSettled(agents: AgentView[]): SettledSessionView[] {
   const inRoom = new Set(agents.map((a) => a.sessionId));
   const queue = indexQueueDir();
@@ -430,10 +435,16 @@ function buildSettled(agents: AgentView[]): SettledSessionView[] {
   for (const id of [...settledProjectMemo.keys()]) {
     if (!missing.includes(id)) settledProjectMemo.delete(id);
   }
-  const unknown = missing.filter((id) => !settledProjectMemo.has(id));
+  const now = Date.now();
+  const unknown = missing.filter((id) => {
+    const hit = settledProjectMemo.get(id);
+    return !hit || (hit.project === null && now - hit.at > SETTLED_PROJECT_RETRY_MS);
+  });
   if (unknown.length > 0) {
     const found = projectsForSessions(unknown.map((sessionId) => ({ sessionId, sdk: false })));
-    for (const id of unknown) settledProjectMemo.set(id, found.get(id)?.project ?? null);
+    for (const id of unknown) {
+      settledProjectMemo.set(id, { project: found.get(id)?.project ?? null, at: now });
+    }
   }
   return entries
     .map((e) => ({
@@ -443,7 +454,9 @@ function buildSettled(agents: AgentView[]): SettledSessionView[] {
       name: e.name,
       character: typeof e.character === "string" ? e.character : null,
       project:
-        typeof e.project === "string" ? e.project : (settledProjectMemo.get(e.sessionId) ?? null),
+        typeof e.project === "string"
+          ? e.project
+          : (settledProjectMemo.get(e.sessionId)?.project ?? null),
       cleanedAt: e.cleanedAt,
       // An unheard update still waits in queue/ (#166): the card grants it.
       queued: (queue.get(e.sessionId.slice(0, 12))?.length ?? 0) > 0,
