@@ -140,7 +140,10 @@ async function playStreamToPhone(
     0,
     startedAtMs + phoneGrantDurationMs(alignment, tempoRate) + PHONE_GRANT_SLACK_MS - Date.now(),
   );
-  log("audio", `Phone grant ${grantId}: waiting up to ${Math.round(waitMs / 1000)}s for playback window`);
+  log(
+    "audio",
+    `Phone grant ${grantId}: waiting up to ${Math.round(waitMs / 1000)}s for playback window`,
+  );
   // Poll, not one sleep, so the serial queue moves on within a second of the
   // phone's phone_done. Only that ends it early: a Mac handoff, a supersede
   // or a Mac clip's cleanup can close our frame while the phone still plays.
@@ -151,7 +154,10 @@ async function playStreamToPhone(
   }
   const leftMs = deadline - performance.now();
   if (leftMs > 0) {
-    log("audio", `Phone grant ${grantId}: phone_done, window closed early (${Math.round(leftMs / 1000)}s left)`);
+    log(
+      "audio",
+      `Phone grant ${grantId}: phone_done, window closed early (${Math.round(leftMs / 1000)}s left)`,
+    );
   }
 
   // Compare-and-set: newer playback (e.g. Mac auto-play) may own now-playing
