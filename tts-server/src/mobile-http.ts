@@ -206,6 +206,7 @@ interface ReplayListEntry {
   sessionId?: string;
   sessionName?: string;
   character?: string;
+  title?: string;
   textPreview?: string;
   spokenText?: string;
   rawText?: string;
@@ -235,6 +236,7 @@ function listReplays(): ReplayListEntry[] {
       sessionId: typeof meta.sessionId === "string" ? meta.sessionId : undefined,
       sessionName: typeof meta.sessionName === "string" ? meta.sessionName : undefined,
       character: typeof meta.character === "string" ? meta.character : undefined,
+      title: typeof meta.title === "string" ? meta.title : undefined,
       textPreview: typeof meta.textPreview === "string" ? meta.textPreview : undefined,
       spokenText: typeof meta.spokenText === "string" ? meta.spokenText : undefined,
       // The agent's original message (pre-Gemini) — the Message tab shows

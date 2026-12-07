@@ -24,7 +24,9 @@ Rules:
 11. Start directly with the content — no "Here's what happened" or "So basically" preamble.
 12. For lists of changes/files, summarize the theme rather than reading each item: "I updated several components" not a list of every file.
 
-Output ONLY the processed speech text. No explanations, no quotes, no surrounding markdown.`;
+13. After the speech text, end with one final line: TITLE: <title>. The title says in plain words what the message is about, at most 40 characters, with no audio tags, no quotes and no trailing period. Keep the character's tone only if it fits; clarity comes first.
+
+Output ONLY the processed speech text, then the TITLE line. No explanations, no quotes, no surrounding markdown.`;
 
 export interface CharacterContext {
   name: string;
@@ -50,6 +52,39 @@ Most reports stay plain. When the moment genuinely has heat (a hard-won win, a n
   );
 }
 
+export interface GeminiResult {
+  text: string;
+  title?: string;
+}
+
+const TITLE_MAX = 40;
+const TITLE_LINE_RE = /^\s*TITLE:\s*(.*)$/i;
+
+/** Drop `[audio tags]` and collapse whitespace: the display form of spoken text. */
+export function stripAudioTags(text: string): string {
+  return text.replace(/\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/** Tag-free, unquoted, at most 40 chars (clamped at a word boundary with "…"); "" when nothing is left. */
+export function sanitizeTitle(raw: string): string {
+  let title = stripAudioTags(raw).replace(/^["'“”‘’`]+|["'“”‘’`]+$/g, "").trim();
+  if (title.length <= TITLE_MAX) return title;
+  const cut = title.slice(0, TITLE_MAX - 1);
+  const space = cut.lastIndexOf(" ");
+  title = (space > 0 ? cut.slice(0, space) : cut).replace(/[\s,;:.\-–—]+$/, "");
+  return `${title}…`;
+}
+
+/** Split Gemini's output into speech text and the trailing `TITLE:` line, if any. */
+export function splitTitle(raw: string): GeminiResult {
+  const lines = raw.trimEnd().split("\n");
+  const match = lines[lines.length - 1]?.match(TITLE_LINE_RE);
+  if (!match) return { text: raw.trim() };
+  const text = lines.slice(0, -1).join("\n").trim();
+  const title = sanitizeTitle(match[1]);
+  return title ? { text, title } : { text };
+}
+
 let client: GoogleGenAI | null = null;
 
 function getClient(): GoogleGenAI | null {
@@ -64,7 +99,7 @@ export async function processWithGemini(
   text: string,
   model = "gemini-3.5-flash-lite",
   character?: CharacterContext | null,
-): Promise<string | null> {
+): Promise<GeminiResult | null> {
   const ai = getClient();
   if (!ai) {
     log("gemini", "No GEMINI_API_KEY — skipping");
@@ -92,8 +127,13 @@ export async function processWithGemini(
       return null;
     }
 
-    log("gemini", `Processed: ${text.length} chars → ${result.length} chars`);
-    return result;
+    const split = splitTitle(result);
+    if (!split.text) {
+      log("gemini", "Empty response after title line");
+      return null;
+    }
+    log("gemini", `Processed: ${text.length} chars → ${split.text.length} chars`);
+    return split;
   } catch (err: any) {
     log("gemini", `Error: ${err.message || err}`);
     return null;

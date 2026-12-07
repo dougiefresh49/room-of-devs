@@ -11,6 +11,15 @@ class ProtocolTest {
         assertTrue(snapshot.agents.any { it.project == "podlink-mui-ref" })
         assertTrue(snapshot.agents.any { it.project == null })
         assertEquals("ack", snapshot.nowPlaying?.kind)
+        assertEquals("Fixed the replay title on the car", snapshot.nowPlaying?.title)
+    }
+    @Test fun trackTitlePrefersSummaryThenTagStrippedPreviewThenThread() {
+        val r = Replay("a.mp3", textPreview = "[sighs] Fixed   the\nbug. [relieved] Done.")
+        assertEquals("Short title", r.copy(title = "Short title").trackTitle("Thread"))
+        assertEquals("Fixed the bug. Done.", r.copy(title = " ").trackTitle("Thread"))
+        assertEquals("Thread", r.copy(textPreview = "[sighs] [laughs]").trackTitle("Thread"))
+        assertEquals("Thread", Replay("a.mp3").trackTitle("Thread"))
+        assertEquals("Summary", wireJson.decodeFromString<Replay>("""{"file":"a.mp3","title":"Summary"}""").title)
     }
     @Test fun mobileUrlSeparatesCredentialsFromOrigin() {
         val c = Connection.parse("  http://example.test:7777/app/?t=abc_123#room  ")

@@ -23,6 +23,8 @@ export const NowPlayingSchema = v.object({
   alignment: v.optional(AlignmentTuplesSchema),
   /** Post-EL atempo factor only (1.0 when none). Content timeline = wall * rate. */
   playbackRate: v.optional(v.number()),
+  /** Short summary of the clip from the Gemini rewrite (absent on fallback and ack clips). */
+  title: v.optional(v.string()),
   /** The pre-Gemini original message (what the agent actually wrote). */
   rawText: v.optional(v.string()),
   /** Present once playback finished; the file lingers as "last spoken". */

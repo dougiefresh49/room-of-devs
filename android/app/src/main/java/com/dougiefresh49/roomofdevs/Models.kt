@@ -49,6 +49,7 @@ data class NowPlaying(
     val synthesisComplete: Boolean? = null,
     val kind: String? = null,
     val playbackRate: Double? = null,
+    val title: String? = null,
 )
 @Serializable
 data class Snapshot(val agents: List<Agent>, val nowPlaying: NowPlaying? = null, val epoch: Long? = null, val rev: Long? = null)
@@ -58,11 +59,18 @@ data class Replay(
     val sessionId: String? = null,
     val textPreview: String? = null,
     val timestamp: String? = null,
+    /** Short summary from the daemon's Gemini rewrite; absent on older and fallback clips. */
+    val title: String? = null,
     /** The daemon's tempo for this clip (config default_speed, per character); the mobile page's base rate. */
     val playbackRate: Double? = null,
     /** Granted clip still synthesizing: stream it from /live-audio (the mobile page's live path). */
     @kotlinx.serialization.Transient val live: Boolean = false,
-)
+) {
+    /** Track title on the car: the summary title, else the preview without [audio tags], else [fallback]. */
+    fun trackTitle(fallback: String): String = title?.takeIf { it.isNotBlank() }
+        ?: textPreview?.replace(Regex("""\[[^\]]*\]"""), " ")?.replace(Regex("""\s+"""), " ")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: fallback
+}
 
 /** Same epoch/revision and pre-epoch reconnect rules as room-client/store.ts. */
 class SnapshotGate {

@@ -111,6 +111,7 @@
   "nowPlaying": {
     "sessionId": "99a9cc19-64d2-4d44-824c-34b81a49df7b",
     "text": "",
+    "title": "Fixed the replay title on the car",
     "startedAt": "2026-07-22T05:25:48.162Z",
     "approxCharsPerSec": 15,
     "kind": "ack",

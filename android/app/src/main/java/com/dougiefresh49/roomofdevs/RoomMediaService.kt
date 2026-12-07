@@ -210,7 +210,7 @@ class RoomMediaService : MediaLibraryService() {
     private fun replayItem(replay: Replay, agent: Agent) = MediaItem.Builder().setMediaId("replay:${replay.file}")
         .setUri(Uri.Builder().scheme("room").authority("replay").appendPath(replay.file).build())
         .setMimeType(MimeTypes.AUDIO_MPEG)
-        .setMediaMetadata(MediaMetadata.Builder().setTitle(replay.textPreview?.takeIf { it.isNotBlank() } ?: agent.title)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(replay.trackTitle(agent.title))
             .setArtist(agent.title).setSubtitle(agent.subtitle).setArtworkUri(tiles[agent.sessionId]?.mediaMetadata?.artworkUri)
             .setIsPlayable(true).setIsBrowsable(false).build()).build()
 

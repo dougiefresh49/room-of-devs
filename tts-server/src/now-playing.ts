@@ -39,6 +39,7 @@ export function writeNowPlaying(
   const data: NowPlaying = {
     sessionId,
     text: meta?.spokenText ?? meta?.textPreview ?? "",
+    ...(meta?.title ? { title: meta.title } : {}),
     ...(meta?.rawText ? { rawText: meta.rawText } : {}),
     startedAt: startedAt ?? new Date().toISOString(),
     approxCharsPerSec: 15,
