@@ -15,6 +15,7 @@ import {
   phoneGrantDurationMs,
   PHONE_GRANT_SLACK_MS,
   activePhoneGrantId,
+  phoneGrantDone,
   clearNowPlaying,
   beginSessionPlayback,
   stampReplayFileCas,
@@ -73,6 +74,7 @@ async function playStreamToPhone(
   // starts streaming /live-audio/ within ~1s instead of waiting for the full
   // synthesis. The queue item is NOT retired yet (see onPersisted below).
   let startedAt = "";
+  let startedPerf = 0; // monotonic twin of startedAt, for the window deadline
   let total = 0;
   try {
     for await (const chunk of audioStream) {
@@ -80,6 +82,7 @@ async function playStreamToPhone(
       total += chunk.length;
       if (!startedAt) {
         startedAt = new Date().toISOString();
+        startedPerf = performance.now();
         beginSessionSpeaking(ctx);
         if (sessionId) {
           writeNowPlaying(sessionId, replayMeta, undefined, startedAt, tempoRate, {
@@ -114,11 +117,10 @@ async function playStreamToPhone(
     return 1;
   }
 
-  const startedAtMs = Date.parse(startedAt);
-
   // Finalize re-stamp: same startedAt, now with alignment + complete flag —
-  // SSE broadcasts it even though nowPlayingKey doesn't change.
-  if (sessionId) {
+  // SSE broadcasts it even though nowPlayingKey doesn't change. Skipped when
+  // the phone already sent phone_done mid-synthesis: a re-stamp would erase it.
+  if (sessionId && !phoneGrantDone(grantId)) {
     writeNowPlaying(sessionId, replayMeta, alignment, startedAt, tempoRate, {
       replayFile,
       grantId,
@@ -134,12 +136,26 @@ async function playStreamToPhone(
   // Mac audio pipeline is free; phone playback doesn't hold the stream lock.
   releaseLock();
 
-  const waitMs = Math.max(
-    0,
-    startedAtMs + phoneGrantDurationMs(alignment, tempoRate) + PHONE_GRANT_SLACK_MS - Date.now(),
+  // Monotonic clock throughout, so a wall-clock jump can't stretch the wait.
+  const deadline = startedPerf + phoneGrantDurationMs(alignment, tempoRate) + PHONE_GRANT_SLACK_MS;
+  const waitMs = Math.max(0, deadline - performance.now());
+  log(
+    "audio",
+    `Phone grant ${grantId}: waiting up to ${Math.round(waitMs / 1000)}s for playback window`,
   );
-  log("audio", `Phone grant ${grantId}: waiting ${Math.round(waitMs / 1000)}s for playback window`);
-  await sleep(waitMs);
+  // Poll, not one sleep, so the serial queue moves on within a second of the
+  // phone's phone_done. Only that ends it early: a Mac handoff, a supersede
+  // or a Mac clip's cleanup can close our frame while the phone still plays.
+  while (performance.now() < deadline && !(sessionId && phoneGrantDone(grantId))) {
+    await sleep(Math.min(1000, deadline - performance.now()));
+  }
+  const leftMs = deadline - performance.now();
+  if (leftMs > 0) {
+    log(
+      "audio",
+      `Phone grant ${grantId}: phone_done, window closed early (${Math.round(leftMs / 1000)}s left)`,
+    );
+  }
 
   // Compare-and-set: newer playback (e.g. Mac auto-play) may own now-playing
   // by the time our window closes — never stamp someone else's record.

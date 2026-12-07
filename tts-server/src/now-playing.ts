@@ -97,6 +97,17 @@ export function activePhoneGrantId(): string | null {
   }
 }
 
+/** True once the phone sent phone_done for this grant's frame. Other
+ *  writers (a Mac clip's cleanup, a supersede) stamp endedAt but never this. */
+export function phoneGrantDone(grantId: string): boolean {
+  try {
+    const np = JSON.parse(readFileSync(NOW_PLAYING_PATH, "utf-8")) as NowPlaying;
+    return np?.grantId === grantId && !!np.phoneDoneAt;
+  } catch {
+    return false;
+  }
+}
+
 /** True while a phone grant's now-playing window has not yet expired. */
 export function isUnexpiredPhoneGrant(): boolean {
   return activePhoneGrantId() !== null;
@@ -129,7 +140,7 @@ export function markPhonePlaybackDone(file: string): boolean {
   try {
     const cur = JSON.parse(readFileSync(NOW_PLAYING_PATH, "utf-8"));
     if (cur?.endedAt || cur?.output !== "phone" || cur?.replayFile !== file) return false;
-    cur.endedAt = new Date().toISOString();
+    cur.endedAt = cur.phoneDoneAt = new Date().toISOString();
     const tmp = `${NOW_PLAYING_PATH}.tmp.${process.pid}`;
     writeFileSync(tmp, JSON.stringify(cur));
     renameSync(tmp, NOW_PLAYING_PATH);
