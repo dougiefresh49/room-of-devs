@@ -233,11 +233,26 @@ export function playStreamBuffer(
         } catch {}
       };
 
-      // Now-playing is display only: a failed write must not drop paid audio.
       try {
         beginSessionPlayback(ctx, replayMeta, startedAt, tempoRate);
       } catch (err: any) {
-        log("audio", `Now-playing write failed, playing anyway: ${err?.message ?? err}`);
+        // The phone pauses on this frame, so without it the Mac stays quiet.
+        // The stream is paid for: save it to replay and report a failure.
+        log("audio", `Now-playing write failed, saving to replay only: ${err?.message ?? err}`);
+        const chunks: Uint8Array[] = [];
+        try {
+          for await (const chunk of audioStream) chunks.push(chunk);
+        } catch (streamErr: any) {
+          log("audio", `Stream error while saving: ${streamErr?.message ?? streamErr}`);
+        }
+        if (replayMeta) {
+          replayMeta.playbackRate = tempoRate;
+          if (captioned) replayMeta.alignment = toTuples(getWords!());
+        }
+        if (chunks.length) saveReplayFile(chunks, queueFile, replayMeta);
+        endSessionPlayback(ctx, basename(queueFile));
+        resolve(1);
+        return;
       }
       const child = spawn("ffplay", ffplayArgs, {
         stdio: ["pipe", "ignore", "ignore"],

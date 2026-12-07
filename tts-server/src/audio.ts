@@ -166,13 +166,10 @@ export function startPlayReplay(file: string, offsetSec = 0): boolean {
   // Everything between acquire and the close handler runs under this try: a
   // throw here used to hold the lock until a daemon restart (#157).
   try {
-    // Now-playing is display only: a failed write doesn't stop the replay.
-    try {
-      beginSessionPlayback(ctx, meta, startedAt, residual);
-      published = true;
-    } catch (err: any) {
-      log("audio", `play_replay now-playing write failed, playing anyway: ${err?.message ?? err}`);
-    }
+    // A failed write throws to the catch below, before spawn: the phone
+    // pauses on this frame, so a replay that can't publish it doesn't play.
+    beginSessionPlayback(ctx, meta, startedAt, residual);
+    published = true;
     // Surface the file on now-playing so phone handoff can resume the same track.
     if (ctx !== "meta" && ctx.sessionId) {
       stampReplayFileCas(ctx.sessionId, startedAt, file);
