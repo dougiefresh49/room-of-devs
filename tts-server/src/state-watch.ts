@@ -414,15 +414,27 @@ function countFailedItems(): number {
  * newest cleanedAt first. A session with a card in the room is left out: a
  * restored card belongs on Active.
  */
+/** Settled sessions whose record has no project -> their T3 project (null when T3 can't say). */
+const settledProjectMemo = new Map<string, string | null>();
+
 function buildSettled(agents: AgentView[]): SettledSessionView[] {
   const inRoom = new Set(agents.map((a) => a.sessionId));
   const queue = indexQueueDir();
   const entries = Object.values(loadSettledSessions()).filter((e) => !inRoom.has(e.sessionId));
   // A record saved without a project (before #168, or when T3 couldn't say)
-  // reads it from the thread's T3 project now. sdk:false skips the
+  // reads it from the thread's T3 project, once per session: a settled
+  // thread's project doesn't change, and a per-build lookup would evict the
+  // room's batch from the one T3 project cache. sdk:false skips the
   // active-thread label query, which a settled thread never matches.
   const missing = entries.filter((e) => typeof e.project !== "string").map((e) => e.sessionId);
-  const derived = projectsForSessions(missing.map((sessionId) => ({ sessionId, sdk: false })));
+  for (const id of [...settledProjectMemo.keys()]) {
+    if (!missing.includes(id)) settledProjectMemo.delete(id);
+  }
+  const unknown = missing.filter((id) => !settledProjectMemo.has(id));
+  if (unknown.length > 0) {
+    const found = projectsForSessions(unknown.map((sessionId) => ({ sessionId, sdk: false })));
+    for (const id of unknown) settledProjectMemo.set(id, found.get(id)?.project ?? null);
+  }
   return entries
     .map((e) => ({
       sessionId: e.sessionId,
@@ -431,7 +443,7 @@ function buildSettled(agents: AgentView[]): SettledSessionView[] {
       name: e.name,
       character: typeof e.character === "string" ? e.character : null,
       project:
-        typeof e.project === "string" ? e.project : (derived.get(e.sessionId)?.project ?? null),
+        typeof e.project === "string" ? e.project : (settledProjectMemo.get(e.sessionId) ?? null),
       cleanedAt: e.cleanedAt,
       // An unheard update still waits in queue/ (#166): the card grants it.
       queued: (queue.get(e.sessionId.slice(0, 12))?.length ?? 0) > 0,
