@@ -190,6 +190,48 @@ WHERE thread_id IN (${threadIds.map(sqlStr).join(",")})
   return active;
 }
 
+/**
+ * Every T3 thread the owner hasn't settled, archived or deleted, keyed by the
+ * Claude session driving it now (#189): T3's own settled state, not an idle
+ * TTL, decides whether such a thread is on Active. Top-level Claude threads
+ * only; a subagent thread is its parent's work (#167). Empty on a Mac without
+ * T3. Null when T3 is installed but its v2 store can't be read, so callers
+ * fall back to the inactivity TTL and hold off on anything they can't undo.
+ */
+export function t3UnsettledSessions(): Map<string, T3DoneThread> | null {
+  const store = t3Store();
+  if (!store || store.cte !== V2_CTE) return existsSync(T3_USERDATA) ? null : new Map();
+  const sql = `SELECT json_extract(p.payload_json,'$.nativeThreadRef.nativeId'),
+  json_object('threadId', th.thread_id, 'title', th.title)
+FROM orchestration_v2_projection_threads th
+JOIN orchestration_v2_projection_provider_threads p
+  ON p.provider_thread_id = th.active_provider_thread_id
+WHERE p.driver = 'claudeAgent'
+  AND th.deleted_at IS NULL
+  AND th.archived_at IS NULL
+  AND json_extract(th.payload_json,'$.settledOverride') IS NOT 'settled'
+  AND json_extract(th.payload_json,'$.lineage.relationshipToParent') IS NOT 'subagent';`;
+  try {
+    const lines = queryT3(store.db, sql, ["-separator", "\t"]);
+    if (!lines) return null;
+    const out = new Map<string, T3DoneThread>();
+    for (const line of lines) {
+      const tab = line.indexOf("\t");
+      const sid = tab < 0 ? "" : line.slice(0, tab);
+      if (!UUID_RE.test(sid)) continue;
+      try {
+        const row = JSON.parse(line.slice(tab + 1)) as T3DoneThread;
+        if (row.threadId) out.set(sid, { threadId: row.threadId, title: row.title ?? "" });
+      } catch {
+        /* skip malformed row */
+      }
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 export interface T3ThreadLabel {
   title: string;
   project: string;

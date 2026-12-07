@@ -26,7 +26,7 @@ import { log } from "./logger.js";
 import { updateJsonFile } from "./json-file-lock.js";
 import { loadTeamMap, writeTeamMap, tmuxForSession } from "./team-map.js";
 import { clearLiveSession } from "./live-mode.js";
-import { t3DoneSessionIds } from "./t3-thread-state.js";
+import { t3DoneSessionIds, t3UnsettledSessions } from "./t3-thread-state.js";
 
 // Room state for a single Claude Code session. One JSON file per session at
 // STATE_DIR/<sessionId>.json — separate-process writers (Stop-hook ingest,
@@ -320,15 +320,18 @@ export function seedStateOnStartup(): void {
         .map((f) => f.slice(0, -5))
         .filter(isSdkCard),
     );
+    const unsettled = t3UnsettledSessions();
 
     for (const f of readdirSync(STATE_DIR)) {
       if (!f.endsWith(".json")) continue;
       const sid = f.slice(0, -5);
       if (!liveIds.has(sid)) {
         // Keep sdk-harness cards (T3 threads) until their inactivity TTL —
-        // their process being gone is normal, not a dead session. One with a
-        // queued item stays for the reaper to decide, so the item isn't
+        // their process being gone is normal, not a dead session. A thread T3
+        // hasn't settled keeps its card for as long as it stays so (#189). One
+        // with a queued item stays for the reaper to decide, so the item isn't
         // swept as an orphan at boot (#102).
+        if (unsettled?.has(sid)) continue;
         const age = sessionStateAgeMs(sid);
         if (isSdkCard(sid) && age != null && age < SDK_CARD_TTL_MS) continue;
         if (isSdkCard(sid) && sessionHasQueuedItems(sid.slice(0, 12))) continue;
