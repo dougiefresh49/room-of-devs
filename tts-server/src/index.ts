@@ -254,13 +254,6 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
     if (process.env.CR_GRANTED === "1") {
       const activeGrant = activePhoneGrantId();
       if (activeGrant && activeGrant !== name) {
-        // A staged say item (Settled "Play latest") has no queue to wait in;
-        // retire it so the next tap can stage a fresh one.
-        if (item.source === "say") {
-          log("server", `Phone grant ${activeGrant} window open — retiring ${name}, tap again`);
-          moveToPlayed(filePath);
-          return;
-        }
         log("server", `Phone grant ${activeGrant} window open — leaving ${name} queued`);
         return;
       }

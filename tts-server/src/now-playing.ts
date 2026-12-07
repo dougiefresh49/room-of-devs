@@ -21,15 +21,17 @@ export function beginSessionSpeaking(ctx: PlaybackContext): void {
 }
 
 export function endSessionPlayback(ctx: PlaybackContext, excludeFile?: string): void {
-  if (ctx !== "meta" && ctx.sessionId && !settledWithoutCard(ctx.sessionId)) {
+  // No card at the end means none was written at the start (a settled
+  // thread, below) or cleanup removed it mid-play: never recreate it.
+  if (ctx !== "meta" && ctx.sessionId && sessionCard(ctx.sessionId) !== null) {
     recomputeAfterPlayback(ctx.sessionId, excludeFile);
   }
 }
 
 /**
  * A settled T3 thread whose card was already cleaned plays from the Settled
- * tab (#166). Its state writes would recreate the card on Active, so they
- * are skipped; the snapshot's nowPlaying still names the session.
+ * tab (#166). Its state write would recreate the card on Active, so it is
+ * skipped; the snapshot's nowPlaying still names the session.
  */
 function settledWithoutCard(sessionId: string): boolean {
   return sessionCard(sessionId) === null && settledEntry(sessionId) !== null;

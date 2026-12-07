@@ -265,7 +265,8 @@ HAVING COUNT(DISTINCT t.thread_id) = 1;`;
 
 /**
  * The newest finished assistant message's text in a T3 thread, read from
- * T3's v2 message projection (#166: a settled card plays it on tap). Null
+ * T3's v2 message projection (#166: a settled card plays it on tap). Blank
+ * rows are skipped here, not in SQL, so any Unicode whitespace counts. Null
  * when the thread has none, the store predates v2, or sqlite fails.
  */
 export function t3LastAssistantText(threadId: string): string | null {
@@ -274,14 +275,14 @@ export function t3LastAssistantText(threadId: string): string | null {
   const sql = `SELECT json_object('text', json_extract(payload_json,'$.text'))
 FROM orchestration_v2_projection_messages
 WHERE thread_id = ${sqlStr(threadId)} AND role = 'assistant' AND streaming = 0
-  AND trim(COALESCE(json_extract(payload_json,'$.text'), ''), ' ' || char(9, 10, 13)) != ''
-ORDER BY created_at DESC, message_id DESC LIMIT 1;`;
+ORDER BY created_at DESC, message_id DESC LIMIT 20;`;
   try {
-    const line = queryT3(store.db, sql)?.[0];
-    if (!line) return null;
-    const text = (JSON.parse(line) as { text?: unknown }).text;
-    return typeof text === "string" && text.trim() ? text : null;
+    for (const line of queryT3(store.db, sql) ?? []) {
+      const text = (JSON.parse(line) as { text?: unknown }).text;
+      if (typeof text === "string" && text.trim()) return text;
+    }
   } catch {
-    return null;
+    /* fall through */
   }
+  return null;
 }

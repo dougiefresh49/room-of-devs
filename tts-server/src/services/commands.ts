@@ -26,7 +26,7 @@ import {
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { spawn, spawnSync } from "child_process";
-import { TTS_DIR, FAILED_DIR, loadSessionVoices } from "../config.js";
+import { TTS_DIR, FAILED_DIR, QUEUE_DIR, loadMutedSessions, loadSessionVoices } from "../config.js";
 import { buildPanelSnapshotFresh, buildSnapshot, sessionStateAgeMs } from "../state-watch.js";
 import { log } from "../logger.js";
 import {
@@ -45,6 +45,7 @@ import {
 import { hasSavedUpdate } from "../replay-store.js";
 import { settledEntry } from "../t3-settled.js";
 import { t3LastAssistantText } from "../t3-thread-state.js";
+import { withTurnClaim } from "../turn-dedup.js";
 import { runStatusSay } from "../status-say.js";
 import {
   isPidAlive,
@@ -142,21 +143,12 @@ function minimalSpawnEnv(): NodeJS.ProcessEnv {
  * auto-play race, no phantom hand-raise) and handed to play_node.sh, the same
  * once-play machinery grants use: session voice, stream lock, replay save.
  */
-/** Stage and play one message (billable). Returns the staged file, or null. */
-function speakTextNow(
-  sessionId: string,
-  text: string,
-  output?: "mac" | "phone",
-  title?: string,
-  env?: Record<string, string>,
-): string | null {
+function speakTextNow(sessionId: string, text: string, output?: "mac" | "phone"): void {
   try {
     const stageDir = join(TTS_DIR, "say");
     mkdirSync(stageDir, { recursive: true });
     const name =
-      title ??
-      buildSnapshot().find((a) => a.sessionId === sessionId)?.name ??
-      sessionId.slice(0, 12);
+      buildSnapshot().find((a) => a.sessionId === sessionId)?.name ?? sessionId.slice(0, 12);
     const path = join(stageDir, `${Date.now()}-say-${sessionId.slice(0, 12)}.json`);
     const item = {
       text,
@@ -173,74 +165,108 @@ function speakTextNow(
       "commands",
       `speak_text: ${sessionId.slice(0, 12)} (${text.length} chars, ${output ?? "mac"})`,
     );
-    runScript("play_node.sh", [path], {
-      ...env,
-      ...(output === "phone" ? { CR_OUTPUT: "phone" } : {}),
-    });
-    return path;
+    runScript("play_node.sh", [path], output === "phone" ? { CR_OUTPUT: "phone" } : undefined);
   } catch (err: any) {
     log("commands", `speak_text failed: ${err?.message ?? err}`);
-    return null;
   }
 }
 
-// Settled tab "Play latest" plays staged and not yet consumed, by session
-// (#166): the say file's path and when it was staged. Playback moves the
-// file out of say/; a play that never started frees the thread after the cap.
-const settledLatestInFlight = new Map<string, { path: string; at: number }>();
-const SETTLED_LATEST_IN_FLIGHT_MS = 10 * 60_000;
+// A turn recorded this recently may still be on its way into queue/: ingest
+// records the hash, then writes the file, in two steps (#166).
+const TURN_IN_TRANSIT_MS = 60_000;
 
-function settledLatestPending(sessionId: string): boolean {
-  const staged = settledLatestInFlight.get(sessionId);
-  if (!staged) return false;
-  if (existsSync(staged.path) && Date.now() - staged.at < SETTLED_LATEST_IN_FLIGHT_MS) return true;
-  settledLatestInFlight.delete(sessionId);
-  return false;
+/** Grant a settled thread's queued update (normal grant path, billed once). */
+function grantSettled(sessionId: string, output?: "mac" | "phone"): void {
+  runScript("grant_floor.sh", [sessionId], output === "phone" ? { CR_OUTPUT: "phone" } : undefined);
 }
 
 /**
- * Settled tab (#166): synthesize a settled T3 thread's last assistant
- * message, read from T3's own store, once. Billable (one Gemini + one
- * ElevenLabs call), so it is the last resort. Refused while a queued update
- * waits (the phone grants that, billed once), while a saved clip exists (the
- * phone replays that, free), and while the session's process is alive: its
- * SessionEnd may still queue this same turn, which would then bill again. A
- * repeat tap while a play is staged is a no-op. Once this play lands in
- * replay/, the saved clip is what later taps get.
+ * Settled tab (#166): play a settled thread's latest message. A queued update
+ * is the latest: grant it. Otherwise queue the thread's last assistant
+ * message, read from T3's own store, under ingest's per-turn claim, and grant
+ * that, so every protection a queued update has applies (processing claim,
+ * phone-grant admission, mute) and a SessionEnd ingest of the same turn
+ * dedups against it. Billable, so it is the last resort: refused while a
+ * saved clip exists (the phone replays that, free), while the session's
+ * process is alive (its SessionEnd may still queue this turn), and while a
+ * same-text turn is in transit. An older recorded turn may be queued again
+ * on this explicit tap, so a thread whose clip was pruned can be heard.
  */
 function playSettledLatest(sessionId: string, output?: "mac" | "phone"): boolean {
   const entry = settledEntry(sessionId);
-  const sid = sessionId.slice(0, 12);
-  const pid = registryPidBySessionId().get(sessionId);
-  let refused: string | null = null;
-  if (!entry) refused = "not on the Settled list";
-  else if (hasQueuedItems(sessionId)) refused = "a queued update waits (grant it)";
-  else if (hasSavedUpdate(sessionId)) refused = "a saved clip exists (replay it)";
-  else if (pid != null && isPidAlive(pid)) refused = "the session is still ending";
-  else if (settledLatestPending(sessionId)) {
-    // A repeat tap while the first is staged: that play is the answer, so
-    // it succeeds without a second synthesis.
-    log("commands", `play_settled_latest ${sid}: already in flight, no second synthesis`);
+  const short = sessionId.slice(0, 12);
+  const refuse = (why: string) => {
+    log("commands", `play_settled_latest ${short}: refused, ${why}`);
+    return false;
+  };
+  if (!entry) return refuse("not on the Settled list");
+  if (loadMutedSessions().includes(sessionId)) return refuse("the session is muted");
+  // An explicit play supersedes an active phone grant, as a grant does;
+  // refused only while that grant is mid-synthesis. Run only once a play
+  // is certain, so a refused tap never stops the phone's clip.
+  const admitted = () => {
+    if (!isUnexpiredPhoneGrant()) return true;
+    if (!supersedePhoneGrant()) return false;
+    log("commands", "superseding active phone grant");
+    return true;
+  };
+  if (hasQueuedItems(sessionId)) {
+    if (!admitted()) return refuse("a phone grant is still synthesizing");
+    grantSettled(sessionId, output);
     return true;
   }
-  const text = entry && !refused ? t3LastAssistantText(entry.threadId) : null;
-  if (entry && !refused && !text) refused = "no assistant message in T3's store";
-  // An explicit play supersedes an active phone grant, as a grant does;
-  // refused only while that grant is mid-synthesis.
-  if (!refused && isUnexpiredPhoneGrant()) {
-    if (supersedePhoneGrant()) log("commands", "superseding active phone grant");
-    else refused = "a phone grant is still synthesizing";
-  }
-  if (refused || !entry || !text) {
-    log("commands", `play_settled_latest ${sid}: refused, ${refused}`);
-    return false;
-  }
-  // CR_GRANTED: the post-lock phone-grant admission check applies, as for a grant.
-  const path = speakTextNow(sessionId, text.slice(0, 4000), output, entry.title || entry.name, {
-    CR_GRANTED: "1",
+  if (hasSavedUpdate(sessionId)) return refuse("a saved clip exists (replay it)");
+  const pid = registryPidBySessionId().get(sessionId);
+  if (pid != null && isPidAlive(pid)) return refuse("the session is still ending");
+  const text = t3LastAssistantText(entry.threadId)?.trim();
+  if (!text) return refuse("no assistant message in T3's store");
+  if (!admitted()) return refuse("a phone grant is still synthesizing");
+  let why = "";
+  const queued = withTurnClaim(text, short, (sameTurnAgeMs) => {
+    if (sameTurnAgeMs !== null && sameTurnAgeMs < TURN_IN_TRANSIT_MS) {
+      why = "this turn was just recorded and may be on its way to the queue";
+      return false;
+    }
+    // Re-checked under the claim: an ingest may have queued it meanwhile.
+    if (hasQueuedItems(sessionId)) {
+      why = "an update was queued meanwhile";
+      return false;
+    }
+    const now = Date.now();
+    const file = join(
+      QUEUE_DIR,
+      `${Math.floor(now / 1000)}-${String(now % 1000).padStart(3, "0")}-cc-${short}.json`,
+    );
+    const item = {
+      text,
+      conversation_id: sessionId,
+      generation_id: "",
+      model: "",
+      timestamp: String(Math.floor(now / 1000)),
+      thread_title: entry.title || entry.name,
+      spoken: false,
+      source: "t3-settled",
+    };
+    // Atomic tmp+rename so the queue watcher sees a complete file.
+    mkdirSync(QUEUE_DIR, { recursive: true });
+    writeFileSync(`${file}.tmp`, JSON.stringify(item, null, 2));
+    renameSync(`${file}.tmp`, file);
+    log(
+      "commands",
+      `play_settled_latest ${short}: queued T3's last message (${text.length} chars)`,
+    );
+    return true;
   });
-  if (!path) return false;
-  settledLatestInFlight.set(sessionId, { path, at: Date.now() });
+  if (queued === null) return refuse("an ingest holds this turn's claim");
+  if (!queued) {
+    // Queued meanwhile: that update is the latest, so grant it.
+    if (hasQueuedItems(sessionId)) {
+      grantSettled(sessionId, output);
+      return true;
+    }
+    return refuse(why);
+  }
+  grantSettled(sessionId, output);
   return true;
 }
 
