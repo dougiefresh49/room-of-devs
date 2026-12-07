@@ -4,12 +4,13 @@ import {
   cleanupSession,
   isSdkCard,
   listStateSessionIds,
+  restoreSdkCard,
   sessionCard,
   sessionStateAgeMs,
   SDK_CARD_TTL_MS,
 } from "./state.js";
 import { recordSettledSession } from "./t3-settled.js";
-import { t3DoneSessionIds } from "./t3-thread-state.js";
+import { t3DoneSessionIds, t3UnsettledSessions } from "./t3-thread-state.js";
 
 // Room-card reaper: Terminal.app quit can skip SessionEnd. Two consecutive
 // dead-pid passes required; cards younger than 2 min are never reaped (team.sh
@@ -31,6 +32,9 @@ export function reapRoomCards(misses: Map<string, number>): void {
   // T3 Settle/archive/delete is the explicit "done with this thread" signal
   // sdk sessions never deliver via hooks — read it from T3's own store.
   const t3Done = t3DoneSessionIds(allSids.filter(isSdkCard));
+  // T3's settled state, not idle time, decides an unsettled thread's card
+  // (#189). Null when T3's store can't be read: the inactivity TTL governs.
+  const t3Unsettled = t3UnsettledSessions();
   for (const sid of allSids) {
     const done = t3Done.get(sid);
     if (done) {
@@ -65,8 +69,9 @@ export function reapRoomCards(misses: Map<string, number>): void {
       continue;
     }
     // SDK-harness (T3) sessions: dead pid is the app's normal idle teardown,
-    // not a closed thread — keep the card until the inactivity TTL.
-    if (isSdkCard(sid) && age != null && age < SDK_CARD_TTL_MS) {
+    // not a closed thread. A thread T3 hasn't settled keeps its card however
+    // long it idles (#189); otherwise the card stays until the inactivity TTL.
+    if (t3Unsettled?.has(sid) || (isSdkCard(sid) && age != null && age < SDK_CARD_TTL_MS)) {
       misses.delete(sid);
       continue;
     }
@@ -77,11 +82,26 @@ export function reapRoomCards(misses: Map<string, number>): void {
     log("server", `Reaping stale card ${sid.slice(0, 12)} (pid ${pid ?? "gone"})`);
     cleanupSession(sid);
   }
+  if (t3Unsettled) restoreUnsettledThreadCards(t3Unsettled);
   for (const sid of [...misses.keys()]) {
     if (!listStateSessionIds().includes(sid)) misses.delete(sid);
   }
   for (const sid of [...settledSince.keys()]) {
     if (!t3Done.has(sid)) settledSince.delete(sid);
+  }
+}
+
+/**
+ * Active lists every thread T3 hasn't settled (#189), so give a card back to
+ * each one that has none: reaped by the old idle TTL, pruned at a boot, or
+ * never raised. Its queued update, if any, raises the card again.
+ */
+function restoreUnsettledThreadCards(unsettled: Map<string, { title: string }>): void {
+  const have = new Set(listStateSessionIds());
+  for (const [sid, thread] of unsettled) {
+    if (have.has(sid)) continue;
+    restoreSdkCard(sid, thread.title || sid.slice(0, 12));
+    if (sessionCard(sid)) log("server", `T3 thread not settled: card for ${sid.slice(0, 12)}`);
   }
 }
 
