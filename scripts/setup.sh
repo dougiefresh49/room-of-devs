@@ -158,7 +158,6 @@ defaults = {
     "panel_port": 4780,
     "dnd_auto": False,
     "dnd_apps": ["zoom.us", "FaceTime", "Microsoft Teams", "Webex"],
-    "victory_lines": True,
 }
 
 changed = False

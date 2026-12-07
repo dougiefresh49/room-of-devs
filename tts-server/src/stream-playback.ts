@@ -296,7 +296,7 @@ export function playStreamBuffer(
       // releases the lock right after resolve, in the correct order (old state
       // published first). A detached drain keeps filling replayChunks and
       // saves on completion/cap. Exit code 130 = stopped, never "success"
-      // (SIGTERM yields code null; ?? 0 would fire the victory line).
+      // (SIGTERM yields code null; ?? 0 would read as a clean finish).
       drainDeadline = Date.now() + DRAIN_CAP_MS;
       pendingDrain = new Promise<void>((r) => {
         drain.done = r;
