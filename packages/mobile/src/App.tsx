@@ -109,15 +109,21 @@ function entryRawName(entry: ReplayEntry, agents: AgentView[]): string {
   return (agent?.name ?? "").trim();
 }
 
-/** Newest cached clip for an agent (or a settled thread): by sessionId, else by session name. */
-function newestForAgent(
-  all: ReplayEntry[],
-  agent: Pick<AgentView, "sessionId" | "name">,
-): ReplayEntry | undefined {
+/** Newest cached clip for an agent: by sessionId, else by session name. */
+function newestForAgent(all: ReplayEntry[], agent: AgentView): ReplayEntry | undefined {
   return (
     all.find((e) => e.sessionId === agent.sessionId) ??
     all.find((e) => (e.sessionName ?? "").trim() === agent.name.trim())
   );
+}
+
+/**
+ * Newest spoken update for a settled thread: sessionId only, never acks or
+ * live clips. Card names repeat across sessions, so a name match could play
+ * another session's clip.
+ */
+function newestForSettled(all: ReplayEntry[], sessionId: string): ReplayEntry | undefined {
+  return all.find((e) => e.sessionId === sessionId && e.kind !== "ack" && e.kind !== "live");
 }
 
 export function App() {
@@ -137,7 +143,9 @@ export function App() {
   const nowPlaying = snapshot?.nowPlaying ?? null;
   const allAgents = selectVisibleAgents(state);
   const roomAgents = allAgents.filter((agent) => !isHiddenName(agent.name));
-  const settled = snapshot?.settled ?? [];
+  const settled = (snapshot?.settled ?? []).filter((s) => !isHiddenName(s.name));
+  // Raised hands stay visible from the Settled tab, on the Active trigger.
+  const raisedCount = roomAgents.filter((a) => a.state === "hand_raised").length;
 
   // Feed every snapshot frame to the audio controller — grant-to-phone pickup,
   // Mac↔phone handoff, and live finalize all settle from these frames — AND to
@@ -199,20 +207,31 @@ export function App() {
     client.send({ type: "clear_failed" });
   };
 
-  // Plays a saved clip only (no daemon command, no synthesis), so a settled
-  // thread replays the same way: its sidecars keep the sessionId and name.
-  const replayLast = (who: Pick<AgentView, "sessionId" | "name">, label: string) => {
+  const handleReplayLast = (agent: AgentView) => {
     audioController.prime();
-    const entry = newestForAgent(replayAll, who);
+    const entry = newestForAgent(replayAll, agent);
     if (!entry) {
-      audioController.announce(`No replays yet for ${label}`);
+      audioController.announce(`No replays yet for ${agent.label || agent.name}`);
       return;
     }
     void audioController.play(entry);
   };
-  const handleReplayLast = (agent: AgentView) => replayLast(agent, agent.label || agent.name);
-  const handleReplaySettled = (session: SettledSessionView) =>
-    replayLast(session, session.character ?? session.name);
+
+  // Settled threads play a saved clip only (no daemon command, no synthesis).
+  // replay/ keeps the newest 20 clips room-wide, so an older thread's clip
+  // may be gone; its button shows that instead of offering a replay.
+  const settledWithClip = new Set(
+    settled.filter((s) => newestForSettled(replayAll, s.sessionId)).map((s) => s.sessionId),
+  );
+  const handleReplaySettled = (session: SettledSessionView) => {
+    audioController.prime();
+    const entry = newestForSettled(replayAll, session.sessionId);
+    if (!entry) {
+      audioController.announce(`No saved clip for ${session.title || session.name}`);
+      return;
+    }
+    void audioController.play(entry);
+  };
 
   // Open the conversation sheet (§B1/§B2). Prime audio in this tap gesture so a
   // later SSE-driven clip / ack can autoplay (§B3: prime on entry); onto a live
@@ -286,11 +305,22 @@ export function App() {
           >
             <TabsTrigger value="active" className="py-2 text-sm">
               Active
+              {raisedCount > 0 ? (
+                <span
+                  aria-label={`${raisedCount} with an update ready`}
+                  className="font-[family-name:var(--rig-mono)] text-[11px] text-accent"
+                >
+                  {raisedCount}
+                </span>
+              ) : null}
             </TabsTrigger>
             <TabsTrigger value="settled" className="py-2 text-sm">
               Settled
               {settled.length > 0 ? (
-                <span className="font-[family-name:var(--rig-mono)] text-[11px] text-fg-faint">
+                <span
+                  aria-label={`${settled.length} settled`}
+                  className="font-[family-name:var(--rig-mono)] text-[11px] text-fg-faint"
+                >
                   {settled.length}
                 </span>
               ) : null}
@@ -319,7 +349,12 @@ export function App() {
           </TabsContent>
 
           <TabsContent value="settled">
-            <SettledGrid settled={settled} clock={clock} onReplayLast={handleReplaySettled} />
+            <SettledGrid
+              settled={settled}
+              hasClip={(sessionId) => settledWithClip.has(sessionId)}
+              clock={clock}
+              onReplayLast={handleReplaySettled}
+            />
           </TabsContent>
         </Tabs>
 

@@ -115,7 +115,7 @@ export const SettledSessionViewSchema = v.object({
   threadId: v.string(),
   /** T3 thread title at cleanup. */
   title: v.string(),
-  /** The card's name at cleanup (replay sidecars' sessionName). */
+  /** The card's name at cleanup (used to hide a hidden dev's thread). */
   name: v.string(),
   character: v.nullable(v.string()),
   project: v.nullable(v.string()),

@@ -12,18 +12,16 @@ import { Avatar } from "./Avatar.js";
 
 interface SettledGridProps {
   settled: SettledSessionView[];
+  /** Whether replay/ still holds a clip for this session (it keeps the newest 20). */
+  hasClip: (sessionId: string) => boolean;
   /** Shared coarse clock, so "settled N ago" ticks. */
   clock: number;
   onReplayLast: (session: SettledSessionView) => void;
 }
 
-export function SettledGrid({ settled, clock, onReplayLast }: SettledGridProps) {
+export function SettledGrid({ settled, hasClip, clock, onReplayLast }: SettledGridProps) {
   if (settled.length === 0) {
-    return (
-      <p className="px-1 py-8 text-center text-sm text-fg-muted">
-        No settled threads in the last 3 days
-      </p>
-    );
+    return <p className="px-1 py-8 text-center text-sm text-fg-muted">No settled threads</p>;
   }
   return (
     <div className="flex flex-col gap-3">
@@ -31,6 +29,7 @@ export function SettledGrid({ settled, clock, onReplayLast }: SettledGridProps) 
         <SettledCard
           key={session.sessionId}
           session={session}
+          hasClip={hasClip(session.sessionId)}
           clock={clock}
           onReplayLast={() => onReplayLast(session)}
         />
@@ -41,10 +40,12 @@ export function SettledGrid({ settled, clock, onReplayLast }: SettledGridProps) 
 
 function SettledCard({
   session,
+  hasClip,
   clock,
   onReplayLast,
 }: {
   session: SettledSessionView;
+  hasClip: boolean;
   clock: number;
   onReplayLast: () => void;
 }) {
@@ -76,9 +77,10 @@ function SettledCard({
         <button
           type="button"
           onClick={onReplayLast}
-          className="rounded-xl border border-line-strong px-4 py-2 text-sm font-medium text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          disabled={!hasClip}
+          className="rounded-xl border border-line-strong px-4 py-2 text-sm font-medium text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default disabled:border-line disabled:text-fg-faint disabled:hover:bg-transparent disabled:hover:text-fg-faint"
         >
-          Replay last
+          {hasClip ? "Replay last" : "No saved clip"}
         </button>
       </div>
     </article>
