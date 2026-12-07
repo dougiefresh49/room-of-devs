@@ -132,8 +132,8 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
     return;
   }
 
-  // Set once this item holds the stream lock; the early returns above it
-  // release nothing, so they can't drop another holder's lock.
+  // Set once this item holds the stream lock. Early returns before that
+  // release with null, which only clears an orphaned lock, never a holder's.
   let lock: LockToken | null = null;
   try {
     const item = parseQueueFile(filePath);
@@ -329,7 +329,7 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
       sink === "none"
         ? () => {
             moveToPlayed(filePath);
-            if (lock) releaseLock(lock);
+            releaseLock(lock);
           }
         : undefined;
 
@@ -392,7 +392,7 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
     if (existsSync(filePath)) moveToFailed(filePath);
   } finally {
     clearProcessing(name);
-    if (lock) releaseLock(lock);
+    releaseLock(lock);
   }
 }
 

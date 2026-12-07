@@ -141,7 +141,8 @@ export function waitForLock(timeoutMs = 600_000): Promise<LockToken> {
 // (#148). With no token held, any release removes a lock still carrying our
 // PID: that is an orphan from a release whose unlink failed, and cleaning it
 // up on the next release is the recovery the PID-only release always had.
-export function releaseLock(token: LockToken): void {
+// A caller that never acquired passes null, which can only clean an orphan.
+export function releaseLock(token: LockToken | null): void {
   if (heldToken && token !== heldToken) {
     log("audio", "releaseLock: lock has a newer holder — left in place");
     return;
