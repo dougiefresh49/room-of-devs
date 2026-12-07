@@ -10,6 +10,7 @@ import {
   sessionStateAgeMs,
   SDK_CARD_TTL_MS,
 } from "./state.js";
+import { findTranscript } from "./live-tail.js";
 import { loadSettledSessions, recordSettledSession } from "./t3-settled.js";
 import { t3DoneSessionIds, t3UnsettledSessions } from "./t3-thread-state.js";
 
@@ -102,6 +103,8 @@ export function reapRoomCards(misses: Map<string, number>): void {
  * the settled record's restore, #102, brings it back whole), and a thread
  * whose earlier session's Settled record still holds an unheard update (it
  * plays from there, #166; a second card would offer the same turn twice).
+ * A session with no transcript never ran a turn, so it gets no card here:
+ * one would offer "Play latest" for a message another session already spoke.
  */
 function restoreUnsettledThreadCards(
   unsettled: Map<string, { threadId: string; title: string }>,
@@ -111,11 +114,15 @@ function restoreUnsettledThreadCards(
   const settledThreads = new Set(Object.values(loadSettledSessions()).map((e) => e.threadId));
   for (const [sid, thread] of unsettled) {
     if (have.has(sid) || reapedSettled.has(sid) || settledThreads.has(thread.threadId)) continue;
+    if (!findTranscript(sid)) continue;
     const name = thread.title || sid.slice(0, 12);
     restoreSdkCard(sid, name);
     // A Stop hook can queue its update between the restore's derive and its
-    // write; derive again so the hand stays raised.
-    if (sessionCard(sid)?.state === "idle" && hasQueuedItems(sid)) restoreSdkCard(sid, name);
+    // write; derive again so the hand stays raised. Never over "speaking".
+    const shown = sessionCard(sid)?.state;
+    if (shown !== "hand_raised" && shown !== "speaking" && hasQueuedItems(sid)) {
+      restoreSdkCard(sid, name);
+    }
     if (sessionCard(sid)) log("server", `T3 thread not settled: card for ${sid.slice(0, 12)}`);
   }
 }

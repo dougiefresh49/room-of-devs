@@ -128,7 +128,6 @@ function indexStateSessions(): Map<string, string> {
  *     A settled T3 thread's item (t3_settled.json) is not an orphan either:
  *     it waits for the Settled tab, aged like any other (#166). Nor is the
  *     item of a thread T3 hasn't settled: its card is coming back (#189).
- *     Nothing orphans while T3's store can't be read.
  * A file mid-synthesis (isProcessing) is left alone either way. Sessions
  * that still have a state file get recomputed after their queue shrinks, so
  * the card leaves hand_raised; orphans have no state file to update.
@@ -144,10 +143,8 @@ export function ageOutQueue(): void {
     );
     // A thread T3 hasn't settled keeps its card (#189), so its update is
     // waiting, not orphaned, even between a reap and the reaper's restore.
-    // Null means T3's store couldn't be read: whose item is whose is unknown,
-    // so nothing orphans this pass.
-    const unsettled = t3UnsettledSessions();
-    for (const sid of unsettled?.keys() ?? []) waitingShorts.add(sid.slice(0, 12));
+    // An unreadable T3 store adds nothing: the sweep runs as it did before.
+    for (const sid of t3UnsettledSessions()?.keys() ?? []) waitingShorts.add(sid.slice(0, 12));
     const now = Date.now();
     let agedCount = 0;
     let orphanCount = 0;
@@ -171,7 +168,7 @@ export function ageOutQueue(): void {
       if (shortSession) {
         fullSid = stateSessions.get(shortSession);
         const waiting = !fullSid && waitingShorts.has(shortSession);
-        if (!fullSid && !waiting && unsettled && now - mtime > ORPHAN_MIN_AGE_MS) reason = "orphan";
+        if (!fullSid && !waiting && now - mtime > ORPHAN_MIN_AGE_MS) reason = "orphan";
         else if ((fullSid || waiting) && isAged) reason = "age";
       } else if (isAged) {
         reason = "age";
