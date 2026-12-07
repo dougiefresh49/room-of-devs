@@ -137,7 +137,7 @@ export function App() {
   const [pickerOpen, setPickerOpen] = useState(false);
   // Active / Settled switch (#134): per-device view state, Active on load.
   const [roomTab, setRoomTab] = useState<"active" | "settled">("active");
-  const { all: replayAll, loaded: replayLoaded } = useReplayList();
+  const { all: replayAll, loaded: replayLoaded, refresh: refreshReplays } = useReplayList();
   // Settled "Play latest" requests in flight, by sessionId (double-tap guard;
   // the daemon is the billing authority either way).
   const [latestPending, setLatestPending] = useState<ReadonlySet<string>>(() => new Set());
@@ -150,6 +150,18 @@ export function App() {
   const allAgents = selectVisibleAgents(state);
   const roomAgents = allAgents.filter((agent) => !isHiddenName(agent.name));
   const settled = (snapshot?.settled ?? []).filter((s) => !isHiddenName(s.name));
+  // A settled play saves its clip after the now-playing key the replay list
+  // refetches on, so refetch when a settled update retires or a settled play
+  // ends; otherwise the card would offer a play the daemon refuses (#166).
+  const settledQueuedKey = settled
+    .filter((s) => s.queued)
+    .map((s) => s.sessionId)
+    .join(",");
+  const settledPlayingSid = settled.some((s) => s.sessionId === nowPlaying?.sessionId)
+    ? (nowPlaying?.sessionId ?? null)
+    : null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the keys are the triggers.
+  useEffect(() => refreshReplays(), [settledQueuedKey, settledPlayingSid, refreshReplays]);
   // Raised hands stay visible from the Settled tab, on the Active trigger.
   const raisedCount = roomAgents.filter((a) => a.state === "hand_raised").length;
 
@@ -260,7 +272,10 @@ export function App() {
     const { sessionId } = session;
     if (latestPending.has(sessionId)) return;
     setLatest(sessionId, true);
-    const fail = () => audioController.announce("Couldn't play the latest message");
+    const fail = () => {
+      refreshReplays(); // a refusal may mean a clip landed that the list hasn't seen
+      audioController.announce("Couldn't play the latest message");
+    };
     requestWithTimeout({ type: "play_settled_latest", sessionId, output: prefs.output })
       .then((r) => {
         if (!r.ok) fail();

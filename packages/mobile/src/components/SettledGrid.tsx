@@ -13,13 +13,15 @@
  * reply or live: the session is gone.
  */
 import type { SettledSessionView } from "@room/protocol";
-import { ProjectChip } from "@room/ui";
+import { IconPlay, IconSparkle, ProjectChip } from "@room/ui";
 import { timeAgo } from "../time.js";
 import { Avatar } from "./Avatar.js";
 
 /** Which play a settled card offers (see the header comment for the order). */
 export type SettledPlay = "update" | "replay" | "latest";
 
+// The sparkle marks the plays that synthesize (billed), the play icon the
+// free replay: the chat bubble's convention (ThreadBubble.tsx).
 const PLAY_LABEL: Record<SettledPlay, string> = {
   update: "Play update",
   replay: "Replay last",
@@ -103,9 +105,9 @@ function SettledCard({
           onClick={onPlay}
           disabled={pending}
           aria-busy={pending || undefined}
-          className="rounded-xl border border-line-strong px-4 py-2 text-sm font-medium text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default disabled:border-line disabled:text-fg-faint disabled:hover:bg-transparent disabled:hover:text-fg-faint"
+          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-line-strong px-4 py-2 text-sm font-medium text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default disabled:border-line disabled:text-fg-faint disabled:hover:bg-transparent disabled:hover:text-fg-faint"
         >
-          {PLAY_LABEL[play]}
+          {play === "replay" ? <IconPlay /> : <IconSparkle />} {PLAY_LABEL[play]}
         </button>
       </div>
     </article>
