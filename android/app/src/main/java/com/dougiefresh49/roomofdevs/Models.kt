@@ -66,9 +66,9 @@ data class Replay(
     /** Granted clip still synthesizing: stream it from /live-audio (the mobile page's live path). */
     @kotlinx.serialization.Transient val live: Boolean = false,
 ) {
-    /** Track title on the car: the summary title, else the preview without [audio tags], else [fallback]. */
+    /** Track title on the car: the summary title, else the preview without [audio tags] (including one the 120-char cut left open), else [fallback]. */
     fun trackTitle(fallback: String): String = title?.takeIf { it.isNotBlank() }
-        ?: textPreview?.replace(Regex("""\[[^\]]*\]"""), " ")?.replace(Regex("""\s+"""), " ")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: textPreview?.replace(Regex("""\[[^\]]*(\]|$)"""), " ")?.replace(Regex("""\s+"""), " ")?.trim()?.takeIf { it.isNotEmpty() }
         ?: fallback
 }
 
