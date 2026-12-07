@@ -107,8 +107,8 @@ export type PhoneAck = v.InferOutput<typeof PhoneAckSchema>;
 
 /**
  * A T3 thread whose card was cleaned when the thread was settled (#102), from
- * the daemon's t3_settled.json record. Read-only: the phone lists these and
- * replays their saved clips (#134).
+ * the daemon's t3_settled.json record. The phone lists these (#134), and each
+ * card plays the thread's latest message on tap, never automatically (#166).
  */
 export const SettledSessionViewSchema = v.object({
   sessionId: v.string(),
@@ -121,6 +121,12 @@ export const SettledSessionViewSchema = v.object({
   project: v.nullable(v.string()),
   /** ISO time the card was cleaned. */
   cleanedAt: v.string(),
+  /**
+   * queue/ still holds an unheard update for this session (#166): play it
+   * with `grant`, billed once as on Active. Optional, so an older daemon's
+   * snapshot still parses (absent reads as false).
+   */
+  queued: v.optional(v.boolean()),
 });
 export type SettledSessionView = v.InferOutput<typeof SettledSessionViewSchema>;
 

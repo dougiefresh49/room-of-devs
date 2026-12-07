@@ -12,9 +12,9 @@
  * Opened from an AgentCard "Chat" action (App owns convo.open + prime-on-tap).
  */
 import { useEffect, useRef, useState } from "react";
-import type { AgentView, Command, CommandResult, NowPlaying } from "@room/protocol";
+import type { AgentView, Command, NowPlaying } from "@room/protocol";
 import { Sheet, SheetContent, SheetTitle } from "@room/ui";
-import { client } from "../client.js";
+import { client, requestWithTimeout } from "../client.js";
 import { audioController } from "../audio/controller.js";
 import { convo, useConvo } from "../convo-state.js";
 import { useThread } from "../thread.js";
@@ -24,15 +24,6 @@ import { isChatEligible, isReplyComposerEligible, readLiveMuted } from "../agent
 import type { ReplayEntry } from "../api.js";
 import { CallView } from "./CallView.js";
 import { ChatView } from "./ChatView.js";
-
-/**
- * Bounded settlement for reply / set_live (bug 6): the room-client transport
- * already times out at 10s, but we race an 11s upper bound so the composer /
- * live-transition UI is GUARANTEED to settle even if the transport somehow
- * doesn't reject (e.g. a wedged daemon that accepts the socket but never
- * responds). The transport's own 10s TransportError normally wins first.
- */
-const REQUEST_TIMEOUT_MS = 11_000;
 
 const REPLY_FAILURE_ANNOUNCE: Record<string, string> = {
   not_in_team: "Not in team — respawn from +",
@@ -44,14 +35,6 @@ const REPLY_FAILURE_ANNOUNCE: Record<string, string> = {
   dispatch_rejected: "T3 rejected the reply",
   t3_timeout: "T3 reply timed out",
 };
-function requestWithTimeout(cmd: Command): Promise<CommandResult> {
-  return Promise.race([
-    client.request(cmd),
-    new Promise<CommandResult>((_, reject) =>
-      setTimeout(() => reject(new Error("request-timeout")), REQUEST_TIMEOUT_MS),
-    ),
-  ]);
-}
 
 /** 1s wall clock, only while the sheet is open (drives timer + ack expiry). */
 function useNow(active: boolean): number {

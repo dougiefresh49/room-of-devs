@@ -37,7 +37,7 @@ import { startMobileHttp, stopMobileHttp } from "./mobile-http.js";
 import { startDnd, stopDnd } from "./dnd.js";
 import { startInterpreter, stopInterpreter } from "./interpreter/service.js";
 import { reapRoomCards } from "./reaper.js";
-import { restoreUnsettledT3Cards } from "./t3-settled.js";
+import { restoreUnsettledT3Cards, settledEntry, settledVoiceId } from "./t3-settled.js";
 import {
   rotateLogIfLarge,
   runStartupRetention,
@@ -156,6 +156,13 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
     // Playback mode gates the watcher's auto-play only — manual plays
     // ("once" mode via Play Latest / menu clicks) always go through. The item
     // stays in queue/ so it can be played manually later.
+    // A settled T3 thread never plays on its own (#166): its update waits
+    // in queue/ for a tap on the phone's Settled tab, which grants it.
+    if (auto && sessionId && settledEntry(sessionId)) {
+      log("server", `settled thread — leaving ${name} queued for a tap`);
+      return;
+    }
+
     if (auto && !liveSession) {
       const mode = effectivePlaybackMode();
       if (mode !== "auto") {
@@ -242,7 +249,8 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
       return;
     }
 
-    const voiceId = resolveVoiceId(sessionId);
+    // A settled card's cleanup erased its voice binding; the record kept it.
+    const voiceId = (sessionId && settledVoiceId(sessionId)) || resolveVoiceId(sessionId);
     if (!voiceId) {
       log("server", "No voice ID configured — skip");
       moveToFailed(filePath);

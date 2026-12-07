@@ -73,6 +73,32 @@ function settledKeepers(files: string[]): Set<string> {
   return keep;
 }
 
+/**
+ * Whether replay/ holds a spoken update (not an ack or live clip) for this
+ * session: the free path a settled card plays before any synthesis (#166).
+ * Matches newestForSettled in packages/mobile/src/App.tsx.
+ */
+export function hasSavedUpdate(sessionId: string): boolean {
+  try {
+    for (const f of readdirSync(REPLAY_DIR)) {
+      if (!f.endsWith(".json") || !existsSync(join(REPLAY_DIR, f.replace(/\.json$/, ".mp3")))) {
+        continue;
+      }
+      try {
+        const meta = JSON.parse(readFileSync(join(REPLAY_DIR, f), "utf-8")) as Partial<ReplayMeta>;
+        if (meta?.sessionId === sessionId && meta.kind !== "ack" && meta.kind !== "live") {
+          return true;
+        }
+      } catch {
+        /* unreadable sidecar: not a clip the replay list can match */
+      }
+    }
+  } catch {
+    /* no replay dir yet */
+  }
+  return false;
+}
+
 function pruneReplayDir(): void {
   try {
     const files = readdirSync(REPLAY_DIR)

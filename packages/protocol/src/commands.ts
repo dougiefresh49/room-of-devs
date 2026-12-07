@@ -196,6 +196,20 @@ export const SpeakTextCommandSchema = v.strictObject({
   ...envelope,
 });
 
+/**
+ * Settled tab (#166): synthesize a settled T3 thread's last assistant
+ * message, read from T3 Code's own store (billable, one Gemini + one
+ * ElevenLabs call). Explicit tap only. The daemon refuses when the thread
+ * isn't on the Settled list, still has a queued update (use `grant`), already
+ * has a saved clip (replay it, free), or a play for it is in flight.
+ */
+export const PlaySettledLatestCommandSchema = v.strictObject({
+  type: v.literal("play_settled_latest"),
+  sessionId: NonEmptyString,
+  output: v.optional(v.picklist(["mac", "phone"])),
+  ...envelope,
+});
+
 export const SetVoiceCommandSchema = v.strictObject({
   type: v.literal("set_voice"),
   sessionId: NonEmptyString,
@@ -293,6 +307,7 @@ export const CommandSchema = v.variant("type", [
   SetLiveCommandSchema,
   SetLiveMuteCommandSchema,
   SpeakTextCommandSchema,
+  PlaySettledLatestCommandSchema,
   SetVoiceCommandSchema,
   SetProjectVoiceCommandSchema,
   SetNicknameCommandSchema,
@@ -333,6 +348,7 @@ export const COMMAND_TYPES = [
   "set_live",
   "set_live_mute",
   "speak_text",
+  "play_settled_latest",
   "set_voice",
   "set_project_voice",
   "set_nickname",

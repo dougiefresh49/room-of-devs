@@ -35,7 +35,16 @@ import {
   removeSessionFromTeamMap,
   loadTeamMap,
 } from "../team-map.js";
-import { purgeSessionQueue, recomputeAfterPlayback, cleanupSession, isSdkCard } from "../state.js";
+import {
+  purgeSessionQueue,
+  recomputeAfterPlayback,
+  cleanupSession,
+  hasQueuedItems,
+  isSdkCard,
+} from "../state.js";
+import { hasSavedUpdate } from "../replay-store.js";
+import { settledEntry } from "../t3-settled.js";
+import { t3LastAssistantText } from "../t3-thread-state.js";
 import { runStatusSay } from "../status-say.js";
 import { isResumableSession, knownDirs } from "../session-catalog.js";
 import { startPlayReplay } from "../audio.js";
@@ -128,12 +137,19 @@ function minimalSpawnEnv(): NodeJS.ProcessEnv {
  * auto-play race, no phantom hand-raise) and handed to play_node.sh, the same
  * once-play machinery grants use: session voice, stream lock, replay save.
  */
-function speakTextNow(sessionId: string, text: string, output?: "mac" | "phone"): void {
+function speakTextNow(
+  sessionId: string,
+  text: string,
+  output?: "mac" | "phone",
+  title?: string,
+): void {
   try {
     const stageDir = join(TTS_DIR, "say");
     mkdirSync(stageDir, { recursive: true });
     const name =
-      buildSnapshot().find((a) => a.sessionId === sessionId)?.name ?? sessionId.slice(0, 12);
+      title ??
+      buildSnapshot().find((a) => a.sessionId === sessionId)?.name ??
+      sessionId.slice(0, 12);
     const path = join(stageDir, `${Date.now()}-say-${sessionId.slice(0, 12)}.json`);
     const item = {
       text,
@@ -154,6 +170,43 @@ function speakTextNow(sessionId: string, text: string, output?: "mac" | "phone")
   } catch (err: any) {
     log("commands", `speak_text failed: ${err?.message ?? err}`);
   }
+}
+
+// Settled tab "Play latest" taps still synthesizing, by session (#166).
+// Bounded: a synthesis that failed frees the thread for another tap.
+const settledLatestInFlight = new Map<string, number>();
+const SETTLED_LATEST_IN_FLIGHT_MS = 3 * 60_000;
+
+/**
+ * Settled tab (#166): synthesize a settled T3 thread's last assistant
+ * message, read from T3's own store, once. Billable (one Gemini + one
+ * ElevenLabs call), so it is the last resort: refused while a queued update
+ * waits (the phone grants that, billed once) or a saved clip exists (the
+ * phone replays that, free); a repeat tap while one is in flight is a no-op.
+ * Once this play lands in replay/, the saved clip is what later taps get.
+ */
+function playSettledLatest(sessionId: string, output?: "mac" | "phone"): boolean {
+  const entry = settledEntry(sessionId);
+  const sid = sessionId.slice(0, 12);
+  let refused: string | null = null;
+  if (!entry) refused = "not on the Settled list";
+  else if (hasQueuedItems(sessionId)) refused = "a queued update waits (grant it)";
+  else if (hasSavedUpdate(sessionId)) refused = "a saved clip exists (replay it)";
+  else if (Date.now() - (settledLatestInFlight.get(sessionId) ?? 0) < SETTLED_LATEST_IN_FLIGHT_MS) {
+    // A repeat tap while the first still synthesizes: that play is the
+    // answer, so it succeeds without a second synthesis.
+    log("commands", `play_settled_latest ${sid}: already in flight, no second synthesis`);
+    return true;
+  }
+  const text = entry && !refused ? t3LastAssistantText(entry.threadId) : null;
+  if (entry && !refused && !text) refused = "no assistant message in T3's store";
+  if (refused || !entry || !text) {
+    log("commands", `play_settled_latest ${sid}: refused, ${refused}`);
+    return false;
+  }
+  settledLatestInFlight.set(sessionId, Date.now());
+  speakTextNow(sessionId, text.slice(0, 4000), output, entry.title || entry.name);
+  return true;
 }
 
 export function runScript(name: string, args: string[], extraEnv?: Record<string, string>): void {
@@ -816,6 +869,7 @@ const MOBILE_ACTION_TYPES = new Set([
   "set_live",
   "set_live_mute",
   "speak_text",
+  "play_settled_latest",
   "dismiss_queue",
   "clear_failed",
   "set_project_voice",
@@ -870,7 +924,8 @@ export function dispatch(msg: PanelMessage): void {
       runSignalReplay(undefined, msg.sessionId);
       return;
     case "play_replay":
-      // Handled synchronously in dispatchPanelAction (lock + file checks).
+    case "play_settled_latest":
+      // Handled synchronously in dispatchPanelAction (refusal → 400).
       return;
     case "set_project_voice":
       // Synchronous result path: dispatchPanelAction / panel-ws handleMessage.
@@ -925,13 +980,19 @@ export function dispatchPanelAction(raw: unknown): boolean {
     // Unknown voiceId / bad name → 400. A file write, no synthesis.
     return setProjectVoice(msg.project, msg.voiceId) === "ok";
   }
+  if (msg.type === "play_settled_latest") {
+    // Billable; every refusal (queued, saved clip, in flight) → 400.
+    return playSettledLatest(msg.sessionId, msg.output);
+  }
 
   if (
     (msg.type === "grant" ||
       msg.type === "status_say" ||
       msg.type === "speak_text" ||
       msg.type === "dismiss_queue") &&
-    !sessionInSnapshot(msg.sessionId)
+    !sessionInSnapshot(msg.sessionId) &&
+    // A settled thread's queued update is granted from the Settled tab (#166).
+    !(msg.type === "grant" && settledEntry(msg.sessionId))
   ) {
     return false;
   }

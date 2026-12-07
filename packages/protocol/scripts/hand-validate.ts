@@ -273,6 +273,14 @@ export function handValidatePanelMessage(raw: unknown): PanelMessage | "bad_mess
       }
       return "bad_message";
     }
+    case "play_settled_latest": {
+      if (typeof msg.sessionId !== "string" || !msg.sessionId.trim()) return "bad_message";
+      if (keys.length === 2) return { type: "play_settled_latest", sessionId: msg.sessionId };
+      if (keys.length === 3 && (msg.output === "mac" || msg.output === "phone")) {
+        return { type: "play_settled_latest", sessionId: msg.sessionId, output: msg.output };
+      }
+      return "bad_message";
+    }
     case "set_voice":
       if (
         keys.length !== 3 ||

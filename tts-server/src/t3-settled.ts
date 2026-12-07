@@ -77,6 +77,21 @@ export function loadSettledSessions(now = Date.now()): SettledMap {
   return unexpired(readSettledRaw() ?? {}, now);
 }
 
+/** This session's unexpired settled record, or null. */
+export function settledEntry(sessionId: string): SettledSession | null {
+  return (sessionId && loadSettledSessions()[sessionId]) || null;
+}
+
+/**
+ * The voice a settled session spoke in, for a play after its card (and with
+ * it the session's own voice binding) was cleaned (#166). Null while the
+ * session still has a binding, so the normal resolution wins.
+ */
+export function settledVoiceId(sessionId: string): string | null {
+  if (!sessionId || loadSessionVoices()[sessionId]) return null;
+  return settledEntry(sessionId)?.voiceId ?? null;
+}
+
 function writeSettled(map: SettledMap): void {
   const tmp = `${T3_SETTLED_PATH}.tmp.${process.pid}`;
   writeFileSync(tmp, JSON.stringify(map, null, 2) + "\n");
