@@ -22,6 +22,7 @@ import { isProcessing } from "./playback-locks.js";
 import { log } from "./logger.js";
 import { loadTeamMap, writeTeamMap, tmuxForSession } from "./team-map.js";
 import { clearLiveSession } from "./live-mode.js";
+import { t3DoneSessionIds } from "./t3-thread-state.js";
 
 // Room state for a single Claude Code session. One JSON file per session at
 // STATE_DIR/<sessionId>.json — separate-process writers (Stop-hook ingest,
@@ -96,6 +97,20 @@ function removeSessionVoice(sessionId: string): void {
   }
 }
 
+/** Put back a session's voice binding, unless it already has one. */
+export function restoreSessionVoice(sessionId: string, voiceId: string): void {
+  try {
+    const data = existsSync(SESSION_VOICES_PATH)
+      ? (JSON.parse(readFileSync(SESSION_VOICES_PATH, "utf-8")) as Record<string, unknown>)
+      : {};
+    if (!data || typeof data !== "object" || data[sessionId]) return;
+    data[sessionId] = voiceId;
+    atomicWriteJson(SESSION_VOICES_PATH, data);
+  } catch {
+    /* ignore */
+  }
+}
+
 // Does this session have any pending Claude Code queue file? Scope is CC items
 // only (`*-cc-<shortSession>.json`); Cursor/manual enqueues never raise hands.
 // `excludeFile` skips the item currently being played — the daemon moves it to
@@ -129,7 +144,7 @@ function deriveState(sessionId: string, excludeFile?: string): SessionState {
 export function setSessionState(
   sessionId: string,
   state: SessionState,
-  opts?: { name?: string },
+  opts?: { name?: string; sdk?: boolean },
 ): void {
   if (!sessionId) return;
   try {
@@ -143,7 +158,7 @@ export function setSessionState(
     const info = getActiveSessions().find((s) => s.sessionId === sessionId);
     const name = opts?.name ?? info?.name ?? existing?.name ?? sessionId.slice(0, 12);
     // Sticky: the registry file vanishes on teardown, so carry the flag forward.
-    const sdk = existing?.sdk === true || isSdkEntrypoint(info?.entrypoint);
+    const sdk = opts?.sdk === true || existing?.sdk === true || isSdkEntrypoint(info?.entrypoint);
 
     const data: StateFile = { sessionId, name, state, raisedAt, updatedAt: now };
     if (sdk) data.sdk = true;
@@ -200,6 +215,26 @@ export function purgeSessionQueue(sessionId: string): number {
   } catch {}
   if (moved) log("state", `Purged ${moved} queued item(s) for ${shortSession}`);
   return moved;
+}
+
+/** True while the session has a CC queue item waiting (or mid-playback). */
+export function hasQueuedItems(sessionId: string): boolean {
+  return sessionHasQueuedItems(sessionId.slice(0, 12));
+}
+
+/** The card's name and state, or null when the session has no card. */
+export function sessionCard(sessionId: string): { name: string; state: SessionState } | null {
+  const card = readState(sessionId);
+  return card ? { name: card.name, state: card.state } : null;
+}
+
+/**
+ * Bring back an sdk (T3) card cleaned at settle, now that its thread is
+ * active again: hand_raised when its queue still holds items, else idle.
+ */
+export function restoreSdkCard(sessionId: string, name: string): void {
+  if (!sessionId) return;
+  setSessionState(sessionId, deriveState(sessionId), { name, sdk: true });
 }
 
 // Drop a session's room card immediately (used by panel end-session; startup
@@ -263,15 +298,27 @@ export function seedStateOnStartup(): void {
     mkdirSync(STATE_DIR, { recursive: true });
     const live = getActiveSessions();
     const liveIds = new Set(live.map((s) => s.sessionId));
+    // Settled T3 cards go through the reaper, which records them before
+    // cleanup, so an unsettle can still bring them back (#102).
+    const settled = t3DoneSessionIds(
+      readdirSync(STATE_DIR)
+        .filter((f) => f.endsWith(".json"))
+        .map((f) => f.slice(0, -5))
+        .filter(isSdkCard),
+    );
 
     for (const f of readdirSync(STATE_DIR)) {
       if (!f.endsWith(".json")) continue;
       const sid = f.slice(0, -5);
       if (!liveIds.has(sid)) {
         // Keep sdk-harness cards (T3 threads) until their inactivity TTL —
-        // their process being gone is normal, not a dead session.
+        // their process being gone is normal, not a dead session. One with a
+        // queued item stays for the reaper to decide, so the item isn't
+        // swept as an orphan at boot (#102).
         const age = sessionStateAgeMs(sid);
         if (isSdkCard(sid) && age != null && age < SDK_CARD_TTL_MS) continue;
+        if (isSdkCard(sid) && sessionHasQueuedItems(sid.slice(0, 12))) continue;
+        if (settled.has(sid)) continue;
         try {
           unlinkSync(join(STATE_DIR, f));
           log("state", `Pruned dead session state: ${sid.slice(0, 12)}`);

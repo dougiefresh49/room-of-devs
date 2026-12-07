@@ -27,14 +27,7 @@ import { playStreamBuffer, awaitPendingDrain } from "./stream-playback.js";
 import { activePhoneGrantId, isUnexpiredPhoneGrant, type PlaybackContext } from "./now-playing.js";
 import type { ReplayMeta } from "./replay-store.js";
 import { getPhrasesForVoice, playRandomPhrase } from "./phrases.js";
-import {
-  seedStateOnStartup,
-  cleanupSession,
-  isSdkCard,
-  listStateSessionIds,
-  sessionStateAgeMs,
-  SDK_CARD_TTL_MS,
-} from "./state.js";
+import { seedStateOnStartup } from "./state.js";
 import { reconcileSessionLineage } from "./session-lineage.js";
 import { isLiveSession, isLiveMuted } from "./live-mode.js";
 import { startLiveTail, stopLiveTail } from "./live-tail.js";
@@ -44,8 +37,8 @@ import { startPanelWs, stopPanelWs } from "./panel-ws.js";
 import { startMobileHttp, stopMobileHttp } from "./mobile-http.js";
 import { startDnd, stopDnd } from "./dnd.js";
 import { startInterpreter, stopInterpreter } from "./interpreter/service.js";
-import { registryPidBySessionId, isPidAlive } from "./session-catalog.js";
-import { t3DoneSessionIds } from "./t3-thread-state.js";
+import { reapRoomCards } from "./reaper.js";
+import { restoreUnsettledT3Cards } from "./t3-settled.js";
 import {
   rotateLogIfLarge,
   runStartupRetention,
@@ -512,59 +505,30 @@ startArchiveDrain();
 // Conversational interpreter (Stage 1) — PTT intent file watcher.
 if (loadConfig().interpreter_enabled) startInterpreter();
 
-// Room-card reaper: Terminal.app quit can skip SessionEnd. Two consecutive
-// dead-pid passes required; cards younger than 2 min are never reaped (team.sh
-// bind can take ~90s). Side-effectful — NOT inside buildSnapshot().
+// Room-card reaper (reaper.ts), plus the periodic housekeeping.
 const REAPER_MS = 60_000;
-const REAPER_MIN_AGE_MS = 2 * 60_000;
 const reaperMisses = new Map<string, number>();
 const reaperTimer = setInterval(() => {
   try {
     runPeriodicMaintenance();
-    const pids = registryPidBySessionId();
-    const allSids = listStateSessionIds();
-    // T3 Settle/archive/delete is the explicit "done with this thread" signal
-    // sdk sessions never deliver via hooks — read it from T3's own store.
-    const t3Done = t3DoneSessionIds(allSids.filter(isSdkCard));
-    for (const sid of allSids) {
-      if (t3Done.has(sid)) {
-        reaperMisses.delete(sid);
-        log("server", `Reaping settled T3 card ${sid.slice(0, 12)}`);
-        cleanupSession(sid);
-        continue;
-      }
-      const age = sessionStateAgeMs(sid);
-      if (age != null && age < REAPER_MIN_AGE_MS) {
-        reaperMisses.delete(sid);
-        continue;
-      }
-      const pid = pids.get(sid);
-      const alive = pid != null && isPidAlive(pid);
-      if (alive) {
-        reaperMisses.delete(sid);
-        continue;
-      }
-      // SDK-harness (T3) sessions: dead pid is the app's normal idle teardown,
-      // not a closed thread — keep the card until the inactivity TTL.
-      if (isSdkCard(sid) && age != null && age < SDK_CARD_TTL_MS) {
-        reaperMisses.delete(sid);
-        continue;
-      }
-      const misses = (reaperMisses.get(sid) ?? 0) + 1;
-      reaperMisses.set(sid, misses);
-      if (misses < 2) continue;
-      reaperMisses.delete(sid);
-      log("server", `Reaping stale card ${sid.slice(0, 12)} (pid ${pid ?? "gone"})`);
-      cleanupSession(sid);
-    }
-    for (const sid of [...reaperMisses.keys()]) {
-      if (!listStateSessionIds().includes(sid)) reaperMisses.delete(sid);
-    }
+    reapRoomCards(reaperMisses);
   } catch (err: any) {
     log("server", `reaper error: ${err?.message ?? err}`);
   }
 }, REAPER_MS);
 reaperTimer.unref?.();
+
+// Unsettling a T3 thread brings its card back (#102). Its own short cadence
+// so the avatar returns within seconds; a no-op while nothing is recorded.
+const RESTORE_MS = 10_000;
+const restoreTimer = setInterval(() => {
+  try {
+    restoreUnsettledT3Cards();
+  } catch (err: any) {
+    log("server", `restore error: ${err?.message ?? err}`);
+  }
+}, RESTORE_MS);
+restoreTimer.unref?.();
 
 const watcher = watch(QUEUE_DIR, {
   ignoreInitial: true,
@@ -626,6 +590,7 @@ for (const evt of ["add", "change", "unlink"] as const) {
 process.on("SIGTERM", () => {
   log("server", "SIGTERM — shutting down");
   clearInterval(reaperTimer);
+  clearInterval(restoreTimer);
   watcher.close();
   sessionsWatcher.close();
   stopInterpreter();
@@ -641,6 +606,7 @@ process.on("SIGTERM", () => {
 process.on("SIGINT", () => {
   log("server", "SIGINT — shutting down");
   clearInterval(reaperTimer);
+  clearInterval(restoreTimer);
   watcher.close();
   sessionsWatcher.close();
   stopInterpreter();
