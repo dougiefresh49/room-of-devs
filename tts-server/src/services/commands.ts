@@ -735,11 +735,13 @@ export function validateAndResume(
 // ── Reply (phone → tmux/T3) ─────────────────────────────────────────────
 
 // A T3 dispatch may cold-start the SDK session, or T3 may queue the reply
-// behind the thread's active run, so its UserPromptSubmit can fire long after
-// the ~1s tmux-inject path. Hold the phone-ack marker for 2h to cover a queued
-// reply (still one-shot: consumed by the next UPS for the session, and never
-// re-armed; an unconsumed marker only costs that session one cached ack).
-const T3_REPLY_ACK_FRESH_MS = 2 * 60 * 60_000;
+// behind the thread's active run (or a stopped thread) for any length of time,
+// so its UserPromptSubmit can fire long after the ~1s tmux-inject path. Any
+// finite window leaves an edge that bills, so the T3 reply marker never expires
+// (#182, decisions row 56). Still one-shot: consumed by the next UPS for the
+// session or overwritten by a newer phone reply; if the queued reply is
+// cancelled, that session's next prompt plays a cached phone ack instead.
+const T3_REPLY_ACK_FRESH: "never" = "never";
 
 export type ReplyStatus = "ok" | "not_in_team" | "pane_not_ready" | "failed" | T3ReplyFailureCode;
 
@@ -804,9 +806,8 @@ export async function handleReplyAction(raw: unknown): Promise<{ status: ReplySt
   if (isSdkCard(msg.sessionId) && t3ReplyProvisioned()) {
     // Same credit guard as tmux inject: the turn's UserPromptSubmit must
     // consume a cached phone ack instead of spending Gemini + ElevenLabs. T3
-    // may cold-start the session before UPS fires, so the marker gets a longer
-    // freshness window than the ~1s tmux path.
-    if (!markPendingPhoneAck(msg.sessionId, T3_REPLY_ACK_FRESH_MS)) {
+    // may run the turn long after the dispatch, so the marker never expires.
+    if (!markPendingPhoneAck(msg.sessionId, T3_REPLY_ACK_FRESH)) {
       // No marker written → a successful dispatch would bill a dynamic
       // response. Refuse rather than risk it.
       return { status: "t3_unreachable" };
