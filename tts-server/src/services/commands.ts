@@ -26,7 +26,7 @@ import {
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { spawn, spawnSync } from "child_process";
-import { TTS_DIR, FAILED_DIR, loadSessionVoices } from "../config.js";
+import { TTS_DIR, FAILED_DIR, QUEUE_DIR, loadMutedSessions, loadSessionVoices } from "../config.js";
 import { buildPanelSnapshotFresh, buildSnapshot, sessionStateAgeMs } from "../state-watch.js";
 import { log } from "../logger.js";
 import {
@@ -35,9 +35,24 @@ import {
   removeSessionFromTeamMap,
   loadTeamMap,
 } from "../team-map.js";
-import { purgeSessionQueue, recomputeAfterPlayback, cleanupSession, isSdkCard } from "../state.js";
+import {
+  purgeSessionQueue,
+  recomputeAfterPlayback,
+  cleanupSession,
+  hasQueuedItems,
+  isSdkCard,
+} from "../state.js";
+import { hasSavedUpdate } from "../replay-store.js";
+import { settledEntry } from "../t3-settled.js";
+import { t3LastAssistantText } from "../t3-thread-state.js";
+import { withTurnClaim } from "../turn-dedup.js";
 import { runStatusSay } from "../status-say.js";
-import { isResumableSession, knownDirs } from "../session-catalog.js";
+import {
+  isPidAlive,
+  isResumableSession,
+  knownDirs,
+  registryPidBySessionId,
+} from "../session-catalog.js";
 import { startPlayReplay } from "../audio.js";
 import {
   isUnexpiredPhoneGrant,
@@ -154,6 +169,127 @@ function speakTextNow(sessionId: string, text: string, output?: "mac" | "phone")
   } catch (err: any) {
     log("commands", `speak_text failed: ${err?.message ?? err}`);
   }
+}
+
+// A turn recorded this recently may still be on its way into queue/: ingest
+// records the hash, then writes the file, in two steps (#166).
+const TURN_IN_TRANSIT_MS = 60_000;
+
+/** failed/ (not yet acked) holds a queue item of this session. */
+function hasUnackedFailure(shortSession: string): boolean {
+  try {
+    return readdirSync(FAILED_DIR).some((f) => f.endsWith(`-cc-${shortSession}.json`));
+  } catch {
+    return false;
+  }
+}
+
+/** Grant a settled thread's queued update (normal grant path, billed once). */
+function grantSettled(sessionId: string, output?: "mac" | "phone"): void {
+  runScript("grant_floor.sh", [sessionId], output === "phone" ? { CR_OUTPUT: "phone" } : undefined);
+}
+
+/**
+ * Settled tab (#166): play a settled thread's latest message. A queued update
+ * is the latest: grant it. Otherwise queue the thread's last assistant
+ * message, read from T3's own store, under ingest's per-turn claim, and grant
+ * that, so every protection a queued update has applies (processing claim,
+ * phone-grant admission, mute) and a SessionEnd ingest of the same turn
+ * dedups against it. Billable, so it is the last resort: refused while a
+ * saved clip exists (the phone replays that, free), while a paid play of
+ * this session sits unacked in failed/, while the session's process is
+ * alive (its SessionEnd may still queue this turn), and while a same-text
+ * turn is in transit. An older recorded turn may be queued again on this
+ * explicit tap, so a thread whose clip was pruned can be heard (rows 52, 53).
+ */
+function playSettledLatest(sessionId: string, output?: "mac" | "phone"): boolean {
+  const entry = settledEntry(sessionId);
+  const short = sessionId.slice(0, 12);
+  const refuse = (why: string) => {
+    log("commands", `play_settled_latest ${short}: refused, ${why}`);
+    return false;
+  };
+  if (!entry) return refuse("not on the Settled list");
+  if (loadMutedSessions().includes(sessionId)) return refuse("the session is muted");
+  // An explicit play supersedes an active phone grant, as a grant does;
+  // refused only while that grant is mid-synthesis. Run only once a play
+  // is certain, so a refused tap never stops the phone's clip.
+  const admitted = () => {
+    if (!isUnexpiredPhoneGrant()) return true;
+    if (!supersedePhoneGrant()) return false;
+    log("commands", "superseding active phone grant");
+    return true;
+  };
+  if (hasQueuedItems(sessionId)) {
+    if (!admitted()) return refuse("a phone grant is still synthesizing");
+    grantSettled(sessionId, output);
+    return true;
+  }
+  if (hasSavedUpdate(sessionId)) return refuse("a saved clip exists (replay it)");
+  // A paid play that failed is never re-bought by a tap; clearing the failed
+  // badge (which moves it to failed/acked/) is the owner's go-ahead.
+  if (hasUnackedFailure(short)) {
+    emitNotice(
+      `${entry.character || entry.title || entry.name}: the last play failed. Clear the failed badge to try again`,
+    );
+    return refuse("a paid play failed (clear the failed badge to retry)");
+  }
+  const pid = registryPidBySessionId().get(sessionId);
+  if (pid != null && isPidAlive(pid)) return refuse("the session is still ending");
+  const text = t3LastAssistantText(entry.threadId)?.trim();
+  if (!text) return refuse("no assistant message in T3's store");
+  let why = "";
+  const queued = withTurnClaim(text, short, (sameTurnAgeMs) => {
+    if (sameTurnAgeMs !== null && sameTurnAgeMs < TURN_IN_TRANSIT_MS) {
+      why = "this turn was just recorded and may be on its way to the queue";
+      return false;
+    }
+    // Re-checked under the claim: an ingest may have queued it meanwhile.
+    if (hasQueuedItems(sessionId)) {
+      why = "an update was queued meanwhile";
+      return false;
+    }
+    if (!admitted()) {
+      why = "a phone grant is still synthesizing";
+      return false;
+    }
+    const now = Date.now();
+    const file = join(
+      QUEUE_DIR,
+      `${Math.floor(now / 1000)}-${String(now % 1000).padStart(3, "0")}-cc-${short}.json`,
+    );
+    const item = {
+      text,
+      conversation_id: sessionId,
+      generation_id: "",
+      model: "",
+      timestamp: String(Math.floor(now / 1000)),
+      thread_title: entry.title || entry.name,
+      spoken: false,
+      source: "t3-settled",
+    };
+    // Atomic tmp+rename so the queue watcher sees a complete file.
+    mkdirSync(QUEUE_DIR, { recursive: true });
+    writeFileSync(`${file}.tmp`, JSON.stringify(item, null, 2));
+    renameSync(`${file}.tmp`, file);
+    log(
+      "commands",
+      `play_settled_latest ${short}: queued T3's last message (${text.length} chars)`,
+    );
+    return true;
+  });
+  if (queued === null) return refuse("an ingest holds this turn's claim");
+  if (!queued) {
+    // Queued meanwhile: that update is the latest, so grant it.
+    if (why === "an update was queued meanwhile" && hasQueuedItems(sessionId)) {
+      if (!admitted()) return refuse("a phone grant is still synthesizing");
+      grantSettled(sessionId, output);
+      return true;
+    }
+    return refuse(why);
+  }
+  grantSettled(sessionId, output);
+  return true;
 }
 
 export function runScript(name: string, args: string[], extraEnv?: Record<string, string>): void {
@@ -816,6 +952,7 @@ const MOBILE_ACTION_TYPES = new Set([
   "set_live",
   "set_live_mute",
   "speak_text",
+  "play_settled_latest",
   "dismiss_queue",
   "clear_failed",
   "set_project_voice",
@@ -870,7 +1007,8 @@ export function dispatch(msg: PanelMessage): void {
       runSignalReplay(undefined, msg.sessionId);
       return;
     case "play_replay":
-      // Handled synchronously in dispatchPanelAction (lock + file checks).
+    case "play_settled_latest":
+      // Handled synchronously in dispatchPanelAction (refusal → 400).
       return;
     case "set_project_voice":
       // Synchronous result path: dispatchPanelAction / panel-ws handleMessage.
@@ -925,13 +1063,14 @@ export function dispatchPanelAction(raw: unknown): boolean {
     // Unknown voiceId / bad name → 400. A file write, no synthesis.
     return setProjectVoice(msg.project, msg.voiceId) === "ok";
   }
-
   if (
     (msg.type === "grant" ||
       msg.type === "status_say" ||
       msg.type === "speak_text" ||
       msg.type === "dismiss_queue") &&
-    !sessionInSnapshot(msg.sessionId)
+    !sessionInSnapshot(msg.sessionId) &&
+    // A settled thread's queued update is granted from the Settled tab (#166).
+    !(msg.type === "grant" && settledEntry(msg.sessionId))
   ) {
     return false;
   }
@@ -944,6 +1083,11 @@ export function dispatchPanelAction(raw: unknown): boolean {
       return false;
     }
     log("commands", "superseding active phone grant");
+  }
+
+  if (msg.type === "play_settled_latest") {
+    // Billable; every refusal (queued, saved clip, session ending) → 400.
+    return playSettledLatest(msg.sessionId, msg.output);
   }
 
   dispatch(msg);

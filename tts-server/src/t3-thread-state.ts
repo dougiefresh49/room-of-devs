@@ -17,26 +17,28 @@ const T3_USERDATA = join(homedir(), ".t3", "userdata");
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Both shapes expose s(sid, thread_id) and t(thread_id, project_id, title,
-// settled, archived_at, deleted_at, updated_at, current_sid) to the queries
-// below. current_sid is the Claude session of the thread's active provider
-// thread (v2 only; NULL when unknown).
+// settled, archived_at, deleted_at, updated_at, current_sid, relation) to the
+// queries below. current_sid is the Claude session of the thread's active
+// provider thread, relation its lineage relationshipToParent ("subagent" for a
+// thread started by another thread); both v2 only, NULL when unknown.
 const V2_CTE = `WITH s(sid, thread_id) AS (
   SELECT json_extract(payload_json,'$.nativeThreadRef.nativeId'), thread_id
   FROM orchestration_v2_projection_provider_threads WHERE thread_id IS NOT NULL
   UNION
   SELECT json_extract(resume_cursor_json,'$.resume'), thread_id FROM provider_session_runtime
-), t(thread_id, project_id, title, settled, archived_at, deleted_at, updated_at, current_sid) AS (
+), t(thread_id, project_id, title, settled, archived_at, deleted_at, updated_at, current_sid, relation) AS (
   SELECT th.thread_id, th.project_id, th.title, json_extract(th.payload_json,'$.settledOverride'),
     th.archived_at, th.deleted_at, th.updated_at,
     (SELECT json_extract(p.payload_json,'$.nativeThreadRef.nativeId')
      FROM orchestration_v2_projection_provider_threads p
-     WHERE p.provider_thread_id = th.active_provider_thread_id)
+     WHERE p.provider_thread_id = th.active_provider_thread_id),
+    json_extract(th.payload_json,'$.lineage.relationshipToParent')
   FROM orchestration_v2_projection_threads th
 )`;
 const V1_CTE = `WITH s(sid, thread_id) AS (
   SELECT json_extract(resume_cursor_json,'$.resume'), thread_id FROM provider_session_runtime
-), t(thread_id, project_id, title, settled, archived_at, deleted_at, updated_at, current_sid) AS (
-  SELECT thread_id, project_id, title, settled_override, archived_at, deleted_at, updated_at, NULL
+), t(thread_id, project_id, title, settled, archived_at, deleted_at, updated_at, current_sid, relation) AS (
+  SELECT thread_id, project_id, title, settled_override, archived_at, deleted_at, updated_at, NULL, NULL
   FROM projection_threads
 )`;
 
@@ -87,6 +89,27 @@ LIMIT 2;`;
     return ids?.length === 1 ? ids[0]! : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * True when the session belongs to a T3 thread that another thread started as
+ * its subagent, whatever the thread's status: a settled subagent is still not
+ * a session of its own (#167). Every thread the session maps to must be a
+ * subagent, so a top-level thread sharing a resume cursor keeps its card.
+ * Best-effort: unknown is false.
+ */
+export function isT3SubagentSession(sessionId: string): boolean {
+  const store = t3Store();
+  if (!UUID_RE.test(sessionId) || !store) return false;
+  const sql = `${store.cte}
+SELECT COUNT(*) FROM s JOIN t ON t.thread_id = s.thread_id
+WHERE s.sid='${sessionId}'
+HAVING SUM(t.relation = 'subagent') > 0 AND SUM(t.relation IS NOT 'subagent') = 0;`;
+  try {
+    return (queryT3(store.db, sql) ?? []).length > 0;
+  } catch {
+    return false;
   }
 }
 
@@ -172,67 +195,151 @@ export interface T3ThreadLabel {
   project: string;
   /** The T3 project's workspace root (repo checkout), when T3 recorded one. */
   root?: string | null;
+  /** True for a thread another thread started as its subagent (#167). */
+  subagent?: boolean;
 }
 
 const LABEL_TTL_MS = 15_000;
-let labelCache: { key: string; at: number; labels: Map<string, T3ThreadLabel> } | null = null;
+
+interface BatchCache<V> {
+  key: string;
+  at: number;
+  rows: Map<string, V>;
+}
 
 /**
- * Thread and project titles for the given Claude sessionIds' active T3
- * threads, for display. Sessions with zero or several active threads are
- * omitted. Cached briefly: snapshot builds call this on every state change.
+ * One sqlite query per batch of sessionIds, cached briefly: snapshot builds
+ * call these on every state change. A lookup for a subset of the cached batch
+ * (voice resolution at speak time) is answered from it instead of evicting it.
  */
-export function t3ThreadLabels(sessionIds: string[]): Map<string, T3ThreadLabel> {
+function cachedBatch<V>(
+  cache: { current: BatchCache<V> | null },
+  sessionIds: string[],
+  fetch: (ids: string[]) => Map<string, V>,
+): Map<string, V> {
   const ids = sessionIds.filter((s) => UUID_RE.test(s)).sort();
   // Nothing to look up (a CLI session's voice resolution): answer without
   // touching the cache, so the snapshot's batch survives for the next build.
   if (ids.length === 0) return new Map();
   const key = ids.join(",");
-  if (labelCache && Date.now() - labelCache.at < LABEL_TTL_MS) {
-    if (labelCache.key === key) return labelCache.labels;
-    // A single-session lookup (voice resolution at speak time) is answered
-    // from the snapshot's batch instead of evicting it with a one-id query.
-    const cached = new Set(labelCache.key.split(","));
-    if (ids.length > 0 && ids.every((id) => cached.has(id))) {
-      const subset = new Map<string, T3ThreadLabel>();
+  const hit = cache.current;
+  if (hit && Date.now() - hit.at < LABEL_TTL_MS) {
+    if (hit.key === key) return hit.rows;
+    const cached = new Set(hit.key.split(","));
+    if (ids.every((id) => cached.has(id))) {
+      const subset = new Map<string, V>();
       for (const id of ids) {
-        const hit = labelCache.labels.get(id);
-        if (hit) subset.set(id, hit);
+        const row = hit.rows.get(id);
+        if (row) subset.set(id, row);
       }
       return subset;
     }
   }
-  const labels = new Map<string, T3ThreadLabel>();
+  const rows = fetch(ids);
+  cache.current = { key, at: Date.now(), rows };
+  return rows;
+}
+
+/** sid -> parsed JSON row, from `SELECT sid, json_object(...)` output. */
+function queryRows<V>(sql: string, keep: (row: V) => boolean): Map<string, V> {
+  const out = new Map<string, V>();
   const store = t3Store();
-  if (store) {
-    const inList = ids.map((s) => `'${s}'`).join(",");
-    const sql = `${store.cte}
-SELECT s.sid,
-  json_object('title', t.title, 'project', p.title, 'root', p.workspace_root)
+  if (!store) return out;
+  try {
+    for (const line of queryT3(store.db, `${store.cte}\n${sql}`, ["-separator", "\t"]) ?? []) {
+      const tab = line.indexOf("\t");
+      if (tab < 0) continue;
+      try {
+        const row = JSON.parse(line.slice(tab + 1)) as V;
+        if (keep(row)) out.set(line.slice(0, tab), row);
+      } catch {
+        /* skip malformed row */
+      }
+    }
+  } catch {
+    /* best-effort */
+  }
+  return out;
+}
+
+const labelCache: { current: BatchCache<T3ThreadLabel> | null } = { current: null };
+
+/**
+ * Thread and project titles for the given Claude sessionIds' active T3
+ * threads, for display. Sessions with zero or several active threads are
+ * omitted. On a failure tiles fall back to the session name.
+ */
+export function t3ThreadLabels(sessionIds: string[]): Map<string, T3ThreadLabel> {
+  return cachedBatch(labelCache, sessionIds, (ids) =>
+    queryRows<T3ThreadLabel>(
+      `SELECT s.sid,
+  json_object('title', t.title, 'project', p.title, 'root', p.workspace_root,
+    'subagent', json(CASE WHEN t.relation = 'subagent' THEN 'true' ELSE 'false' END))
 FROM s
 JOIN t ON t.thread_id = s.thread_id
 JOIN projection_projects p ON p.project_id = t.project_id
-WHERE s.sid IN (${inList})
+WHERE s.sid IN (${ids.map(sqlStr).join(",")})
   AND t.deleted_at IS NULL
   AND t.archived_at IS NULL
   AND t.settled IS NOT 'settled'
 GROUP BY 1
-HAVING COUNT(DISTINCT t.thread_id) = 1;`;
-    try {
-      for (const line of queryT3(store.db, sql, ["-separator", "\t"]) ?? []) {
-        const tab = line.indexOf("\t");
-        if (tab < 0) continue;
-        try {
-          const row = JSON.parse(line.slice(tab + 1)) as T3ThreadLabel;
-          if (row.title) labels.set(line.slice(0, tab), row);
-        } catch {
-          /* skip malformed row */
-        }
-      }
-    } catch {
-      /* best-effort: tiles fall back to the session name */
+HAVING COUNT(DISTINCT t.thread_id) = 1;`,
+      (row) => !!row.title,
+    ),
+  );
+}
+
+/** A T3 thread's project, whatever the thread's state. */
+export interface T3ThreadProject {
+  project: string;
+  /** The T3 project's workspace root (repo checkout), when T3 recorded one. */
+  root?: string | null;
+}
+
+const projectCache: { current: BatchCache<T3ThreadProject> | null } = { current: null };
+
+/**
+ * The T3 project of each given Claude sessionId's thread, whatever the
+ * thread's state (settled, archived, even deleted: the project row outlives
+ * it): a card keeps its project after its thread settles, its worktree is
+ * removed and the daemon restarts (#168). The most recently updated thread
+ * wins when a session has several. Sessions with no T3 thread row are omitted.
+ */
+export function t3ThreadProjects(sessionIds: string[]): Map<string, T3ThreadProject> {
+  return cachedBatch(projectCache, sessionIds, (ids) =>
+    queryRows<T3ThreadProject>(
+      `SELECT s.sid,
+  json_object('updatedAt', MAX(t.updated_at), 'project', p.title, 'root', p.workspace_root)
+FROM s
+JOIN t ON t.thread_id = s.thread_id
+JOIN projection_projects p ON p.project_id = t.project_id
+WHERE s.sid IN (${ids.map(sqlStr).join(",")})
+GROUP BY 1;`,
+      (row) => !!row.project || !!row.root,
+    ),
+  );
+}
+
+/**
+ * The newest finished assistant message's text in a T3 thread, read from
+ * T3's v2 message projection (#166: a settled card plays it on tap). Blank
+ * rows are skipped here, not in SQL, so any Unicode whitespace counts. Null
+ * when the thread has none, the store predates v2, or sqlite fails.
+ */
+export function t3LastAssistantText(threadId: string): string | null {
+  const store = t3Store();
+  if (!store || store.cte !== V2_CTE) return null;
+  const sql = `SELECT json_object('text', json_extract(payload_json,'$.text'))
+FROM orchestration_v2_projection_messages
+WHERE thread_id = ${sqlStr(threadId)} AND role = 'assistant' AND streaming = 0
+ORDER BY created_at DESC, message_id DESC LIMIT 20;`;
+  try {
+    for (const line of queryT3(store.db, sql) ?? []) {
+      const text = (JSON.parse(line) as { text?: unknown }).text;
+      if (typeof text === "string" && text.trim()) return text;
     }
+  } catch {
+    /* fall through */
   }
-  labelCache = { key, at: Date.now(), labels };
-  return labels;
+  return null;
 }

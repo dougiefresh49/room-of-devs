@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync, unlinkSync, renameSync } from "fs";
 import { TTS_DIR } from "./config.js";
-import { setSessionState, recomputeAfterPlayback } from "./state.js";
+import { setSessionState, recomputeAfterPlayback, sessionCard } from "./state.js";
+import { settledEntry } from "./t3-settled.js";
 import { join } from "path";
 import type { AlignmentTuples, NowPlaying } from "./protocol/index.js";
 import type { ReplayMeta } from "./replay-store.js";
@@ -14,13 +15,26 @@ import type { ReplayMeta } from "./replay-store.js";
 export type PlaybackContext = { sessionId: string } | "meta";
 
 export function beginSessionSpeaking(ctx: PlaybackContext): void {
-  if (ctx !== "meta" && ctx.sessionId) setSessionState(ctx.sessionId, "speaking");
+  if (ctx !== "meta" && ctx.sessionId && !settledWithoutCard(ctx.sessionId)) {
+    setSessionState(ctx.sessionId, "speaking");
+  }
 }
 
 export function endSessionPlayback(ctx: PlaybackContext, excludeFile?: string): void {
-  if (ctx !== "meta" && ctx.sessionId) {
+  // No card at the end means none was written at the start (a settled
+  // thread, below) or cleanup removed it mid-play: never recreate it.
+  if (ctx !== "meta" && ctx.sessionId && sessionCard(ctx.sessionId) !== null) {
     recomputeAfterPlayback(ctx.sessionId, excludeFile);
   }
+}
+
+/**
+ * A settled T3 thread whose card was already cleaned plays from the Settled
+ * tab (#166). Its state write would recreate the card on Active, so it is
+ * skipped; the snapshot's nowPlaying still names the session.
+ */
+function settledWithoutCard(sessionId: string): boolean {
+  return sessionCard(sessionId) === null && settledEntry(sessionId) !== null;
 }
 
 export const NOW_PLAYING_PATH = join(TTS_DIR, ".now-playing.json");

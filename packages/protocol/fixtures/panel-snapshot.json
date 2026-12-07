@@ -129,7 +129,8 @@
       "name": "room-of-devs-3f0c2a71",
       "character": "Leonardo",
       "project": "room-of-devs",
-      "cleanedAt": "2026-07-22T03:10:00.000Z"
+      "cleanedAt": "2026-07-22T03:10:00.000Z",
+      "queued": true
     },
     {
       "sessionId": "6b2e9d04-1f3a-4c57-8e60-9a7b2c1d4e58",

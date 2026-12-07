@@ -26,7 +26,8 @@ import { stopCurrent } from "./player-process.js";
 import { playStreamBuffer, awaitPendingDrain } from "./stream-playback.js";
 import { activePhoneGrantId, isUnexpiredPhoneGrant, type PlaybackContext } from "./now-playing.js";
 import type { ReplayMeta } from "./replay-store.js";
-import { seedStateOnStartup } from "./state.js";
+import { isSdkCard, seedStateOnStartup } from "./state.js";
+import { t3DoneSessionIds } from "./t3-thread-state.js";
 import { reconcileSessionLineage } from "./session-lineage.js";
 import { isLiveSession, isLiveMuted } from "./live-mode.js";
 import { startLiveTail, stopLiveTail } from "./live-tail.js";
@@ -37,7 +38,7 @@ import { startMobileHttp, stopMobileHttp } from "./mobile-http.js";
 import { startDnd, stopDnd } from "./dnd.js";
 import { startInterpreter, stopInterpreter } from "./interpreter/service.js";
 import { reapRoomCards } from "./reaper.js";
-import { restoreUnsettledT3Cards } from "./t3-settled.js";
+import { restoreUnsettledT3Cards, settledEntry, settledVoiceId } from "./t3-settled.js";
 import {
   rotateLogIfLarge,
   runStartupRetention,
@@ -108,6 +109,15 @@ function hasNewerLiveItem(name: string, sessionId: string): boolean {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/**
+ * A settled T3 thread (#166): recorded by the reaper, or reported done by
+ * T3's own store before the reaper records it (the turn that settled it).
+ */
+function isSettledThread(sessionId: string): boolean {
+  if (settledEntry(sessionId)) return true;
+  return isSdkCard(sessionId) && t3DoneSessionIds([sessionId]).has(sessionId);
+}
+
 async function processQueueFile(filePath: string, auto = false): Promise<void> {
   const name = basename(filePath);
 
@@ -156,6 +166,20 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
     // Playback mode gates the watcher's auto-play only — manual plays
     // ("once" mode via Play Latest / menu clicks) always go through. The item
     // stays in queue/ so it can be played manually later.
+    // A settled T3 thread never plays on its own (#166): its update waits
+    // in queue/ for a tap on the phone's Settled tab, which grants it. T3's
+    // own store covers the turn that settled it, queued before the reaper
+    // records the thread.
+    if (auto && sessionId && isSettledThread(sessionId)) {
+      if (isIntermediate) {
+        log("server", `settled thread — dropping intermediate ${name}`);
+        moveToPlayed(filePath);
+        return;
+      }
+      log("server", `settled thread — leaving ${name} queued for a tap`);
+      return;
+    }
+
     if (auto && !liveSession) {
       const mode = effectivePlaybackMode();
       if (mode !== "auto") {
@@ -222,6 +246,17 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
       return;
     }
 
+    // T3 may have settled the thread while this item waited on the lock.
+    if (auto && sessionId && isSettledThread(sessionId)) {
+      if (isIntermediate) {
+        log("server", `settled during lock wait — dropping intermediate ${name}`);
+        moveToPlayed(filePath);
+        return;
+      }
+      log("server", `settled during lock wait — leaving ${name} queued for a tap`);
+      return;
+    }
+
     // Admission re-check for grants, post-lock but pre-Gemini: a phone grant
     // releases the stream lock right after saving (its playback window is the
     // phone's, not the Mac's), so a grant that queued up behind it must not
@@ -242,7 +277,8 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
       return;
     }
 
-    const voiceId = resolveVoiceId(sessionId);
+    // A settled card's cleanup erased its voice binding; the record kept it.
+    const voiceId = (sessionId && settledVoiceId(sessionId)) || resolveVoiceId(sessionId);
     if (!voiceId) {
       log("server", "No voice ID configured — skip");
       moveToFailed(filePath);

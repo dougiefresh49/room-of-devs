@@ -22,7 +22,7 @@ import {
   loadSessionVoices,
 } from "./config.js";
 import { CHARACTERS_PATH } from "./characters-path.js";
-import { t3ThreadLabels } from "./t3-thread-state.js";
+import { t3ThreadLabels, t3ThreadProjects } from "./t3-thread-state.js";
 
 const HOME = homedir();
 const MAX_WALK_UP = 12;
@@ -100,6 +100,8 @@ export interface SessionProject {
   project: string | null;
   /** T3 Code thread title for SDK cards, else null. */
   threadTitle: string | null;
+  /** A T3 subagent thread: part of its parent's work, no card of its own (#167). */
+  subagent: boolean;
 }
 
 /** Last project seen per session, so a card keeps its project (and voice)
@@ -107,9 +109,13 @@ export interface SessionProject {
 const lastKnownProject = new Map<string, string>();
 
 /**
- * Batch project derivation: one registry read and one T3 query for the set.
- * T3 cards use their project's workspace root (falling back to its title),
- * everything else the registry cwd.
+ * Batch project derivation: one registry read and at most two T3 queries for
+ * the set. A T3 card uses its thread's project, workspace root's repo name
+ * first, then the project title (project voices are keyed by that name):
+ * from the active-thread label when there is one, else from the thread's
+ * project whatever its state, so a settled card keeps its project after its
+ * worktree is removed and the daemon restarts (#168). Everything else uses
+ * the registry cwd.
  */
 export function projectsForSessions(
   sessions: ReadonlyArray<{ sessionId: string; sdk?: boolean }>,
@@ -118,10 +124,14 @@ export function projectsForSessions(
   if (sessions.length === 0) return out;
   const cwds = new Map(getActiveSessions().map((s) => [s.sessionId, s.cwd]));
   const t3 = t3ThreadLabels(sessions.filter((s) => s.sdk).map((s) => s.sessionId));
+  // Not gated on `sdk`: a T3 card's state file can lack the flag, and a
+  // session with no T3 thread row simply gets nothing back.
+  const t3Projects = t3ThreadProjects(sessions.map((s) => s.sessionId).filter((id) => !t3.has(id)));
   for (const { sessionId } of sessions) {
     const cwd = cwds.get(sessionId);
     let project = cwd ? projectNameForDir(cwd) : null;
-    const label = t3.get(sessionId);
+    const active = t3.get(sessionId);
+    const label = active ?? t3Projects.get(sessionId);
     if (label) {
       project = (label.root ? projectNameForDir(label.root) : null) || label.project || project;
     }
@@ -131,7 +141,11 @@ export function projectsForSessions(
     } else {
       project = lastKnownProject.get(sessionId) ?? null;
     }
-    out.set(sessionId, { project, threadTitle: label?.title ?? null });
+    out.set(sessionId, {
+      project,
+      threadTitle: active?.title ?? null,
+      subagent: active?.subagent === true,
+    });
   }
   return out;
 }

@@ -39,6 +39,15 @@ export function getCharacter(voiceId: string): CharacterProfile | null {
   return loadCharacters()[voiceId] ?? null;
 }
 
+/** The voiceId of the character with this name (case-insensitive), or null. */
+export function voiceIdForCharacterName(name: string): string | null {
+  const lower = name.toLowerCase();
+  for (const [voiceId, c] of Object.entries(loadCharacters())) {
+    if (c?.name?.toLowerCase() === lower) return voiceId;
+  }
+  return null;
+}
+
 async function generateCharacterResponse(
   userPrompt: string,
   character: CharacterProfile,

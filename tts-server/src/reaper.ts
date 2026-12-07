@@ -2,7 +2,6 @@ import { log } from "./logger.js";
 import { isPidAlive, registryPidBySessionId } from "./session-catalog.js";
 import {
   cleanupSession,
-  hasQueuedItems,
   isSdkCard,
   listStateSessionIds,
   sessionCard,
@@ -42,11 +41,13 @@ export function reapRoomCards(misses: Map<string, number>): void {
       const pid = pids.get(sid);
       const waited = Date.now() - settledSince.get(sid)!;
       if (pid != null && isPidAlive(pid) && waited < SETTLE_PID_WAIT_MS) continue;
-      if (holdsUnheardUpdate(sid)) continue;
+      // A queued update no longer holds the card (#166): it moves to the
+      // Settled tab with the thread and plays from there on a tap.
+      if (isSpeaking(sid)) continue;
       if (!recordSettledSession(sid, done)) continue; // retry next pass
-      // Re-check after the record write: a SessionEnd ingest may have just
-      // raised the card. The record can stay; the card goes next pass.
-      if (holdsUnheardUpdate(sid)) continue;
+      // Re-check after the record write: a playback may have just started.
+      // The record can stay; the card goes next pass.
+      if (isSpeaking(sid)) continue;
       log("server", `Reaping settled T3 card ${sid.slice(0, 12)}`);
       settledSince.delete(sid);
       cleanupSession(sid);
@@ -85,12 +86,11 @@ export function reapRoomCards(misses: Map<string, number>): void {
 }
 
 /**
- * A settled card stays while it holds an update the owner hasn't heard
- * (often the turn that settled the thread): a queued item, or audio still
- * playing (a phone grant retires the queue file before its audio ends).
+ * A settled card stays while its audio is still playing (a phone grant
+ * retires the queue file before its audio ends), so cleanup never pulls the
+ * card out from under a playback.
  */
-function holdsUnheardUpdate(sid: string): boolean {
-  if (hasQueuedItems(sid)) return true;
+function isSpeaking(sid: string): boolean {
   const age = sessionStateAgeMs(sid);
   return sessionCard(sid)?.state === "speaking" && age != null && age < SPEAKING_HOLD_MS;
 }

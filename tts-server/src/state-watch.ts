@@ -309,7 +309,7 @@ export function buildSnapshot(): AgentView[] {
 
   try {
     const room = readRoomStates();
-    // One batch for the whole room (registry cwds + one T3 query), shared by
+    // One batch for the whole room (registry cwds + at most two T3 queries), shared by
     // each card's project and its voice. See session-voice.ts.
     const projects = projectsForSessions(
       room.map(({ sessionId, state }) => ({ sessionId, sdk: state.sdk === true })),
@@ -319,6 +319,9 @@ export function buildSnapshot(): AgentView[] {
       projects,
     );
     for (const { sessionId, state } of room) {
+      // A T3 subagent thread is its parent's work, not a card (#167). Its
+      // session can reach T3's store after its first hook made a card.
+      if (projects.get(sessionId)?.subagent) continue;
       const shortSession = sessionId.slice(0, 12);
       const voiceId = voices.get(sessionId)?.voiceId;
       const character = voiceId ? getCharacter(voiceId) : null;
@@ -413,6 +416,7 @@ function countFailedItems(): number {
  */
 function buildSettled(agents: AgentView[]): SettledSessionView[] {
   const inRoom = new Set(agents.map((a) => a.sessionId));
+  const queue = indexQueueDir();
   return Object.values(loadSettledSessions())
     .filter((e) => !inRoom.has(e.sessionId))
     .map((e) => ({
@@ -423,6 +427,8 @@ function buildSettled(agents: AgentView[]): SettledSessionView[] {
       character: typeof e.character === "string" ? e.character : null,
       project: typeof e.project === "string" ? e.project : null,
       cleanedAt: e.cleanedAt,
+      // An unheard update still waits in queue/ (#166): the card grants it.
+      queued: (queue.get(e.sessionId.slice(0, 12))?.length ?? 0) > 0,
     }))
     .sort((a, b) => (Date.parse(b.cleanedAt) || 0) - (Date.parse(a.cleanedAt) || 0));
 }
@@ -484,9 +490,14 @@ export function startStateWatch(): void {
         T3_SETTLED_PATH,
       ].map((p) => basename(p)),
     );
+    // queue/ too: a settled thread has no card whose state write would
+    // rebuild the snapshot, so its `queued` flag follows the queue (#166).
     const relevant = (path: string) =>
-      path.startsWith(STATE_DIR) || path.startsWith(FAILED_DIR) || ROOT_FILES.has(basename(path));
-    watcher = watch([STATE_DIR, TTS_DIR, FAILED_DIR], {
+      path.startsWith(STATE_DIR) ||
+      path.startsWith(FAILED_DIR) ||
+      (path.startsWith(QUEUE_DIR) && ccShortSession(basename(path)) !== null) ||
+      ROOT_FILES.has(basename(path));
+    watcher = watch([STATE_DIR, TTS_DIR, FAILED_DIR, QUEUE_DIR], {
       ignoreInitial: true,
       depth: 0,
     });

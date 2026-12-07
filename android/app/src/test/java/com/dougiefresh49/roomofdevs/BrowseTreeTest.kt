@@ -41,13 +41,13 @@ class BrowseTreeTest {
         assertEquals("Donatello", BrowseTree.projects(listOf(comicC, comicA.copy(lastActivityAt = "2026-10-02T07:00:00Z")))[0].character)
         assertNull(BrowseTree.projects(listOf(cra.copy(character = null)))[0].character)
     }
-    @Test fun projectlessThreadsFallBackToCharacterThenOther() {
+    @Test fun projectlessThreadsGroupUnderOtherNeverTheirCharacter() {
         val byCharacter = agent("x", null, character = "Raphael")
         val nobody = agent("y", null, character = null)
         val blank = agent("z", "  ", character = "")
         val names = BrowseTree.projects(listOf(byCharacter, nobody, blank)).map { it.name }
-        assertEquals(setOf("Raphael", BrowseTree.OTHER), names.toSet())
-        assertEquals(listOf(nobody, blank), BrowseTree.project(listOf(byCharacter, nobody, blank), BrowseTree.OTHER)?.agents?.sortedBy { it.sessionId })
+        assertEquals(listOf(BrowseTree.OTHER), names)
+        assertEquals(listOf(byCharacter, nobody, blank), BrowseTree.project(listOf(byCharacter, nobody, blank), BrowseTree.OTHER)?.agents?.sortedBy { it.sessionId })
     }
     @Test fun summaryCountsErrorsFirstAndSkipsZeroes() {
         assertEquals("1 working · 2 done", BrowseTree.projects(listOf(comicA, comicB, comicC))[0].summary)

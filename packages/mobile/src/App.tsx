@@ -26,7 +26,7 @@ import {
   selectRoomHeld,
   selectVisibleAgents,
 } from "@room/room-client";
-import { client } from "./client.js";
+import { client, requestWithTimeout } from "./client.js";
 import { fetchReplayList, type ReplayEntry } from "./api.js";
 import { audioController } from "./audio/controller.js";
 import { useCatchUp } from "./audio/react.js";
@@ -43,7 +43,7 @@ import {
 import { convo } from "./convo-state.js";
 import { Header } from "./components/Header.js";
 import { RoomGrid } from "./components/RoomGrid.js";
-import { SettledGrid } from "./components/SettledGrid.js";
+import { SettledGrid, type SettledPlay } from "./components/SettledGrid.js";
 import { HiddenDevs } from "./components/HiddenDevs.js";
 import { ReplayHistory } from "./components/ReplayHistory.js";
 import { MiniPlayer } from "./components/MiniPlayer.js";
@@ -137,7 +137,10 @@ export function App() {
   const [pickerOpen, setPickerOpen] = useState(false);
   // Active / Settled switch (#134): per-device view state, Active on load.
   const [roomTab, setRoomTab] = useState<"active" | "settled">("active");
-  const { all: replayAll, loaded: replayLoaded } = useReplayList();
+  const { all: replayAll, loaded: replayLoaded, refresh: refreshReplays } = useReplayList();
+  // Settled "Play latest" requests in flight, by sessionId (double-tap guard;
+  // the daemon is the billing authority either way).
+  const [latestPending, setLatestPending] = useState<ReadonlySet<string>>(() => new Set());
 
   const connected = selectConnected(state);
   const held = selectRoomHeld(state);
@@ -147,6 +150,20 @@ export function App() {
   const allAgents = selectVisibleAgents(state);
   const roomAgents = allAgents.filter((agent) => !isHiddenName(agent.name));
   const settled = (snapshot?.settled ?? []).filter((s) => !isHiddenName(s.name));
+  // A settled play saves its clip after the now-playing key the replay list
+  // refetches on, so refetch when a settled update retires or a settled play
+  // ends; otherwise the card would offer a play the daemon refuses (#166).
+  const settledQueuedKey = settled
+    .filter((s) => s.queued)
+    .map((s) => s.sessionId)
+    .join(",");
+  // A settled session's playback: its start, its saved clip, and its end.
+  const settledPlayingKey =
+    nowPlaying && settled.some((s) => s.sessionId === nowPlaying.sessionId)
+      ? `${nowPlaying.sessionId}|${nowPlaying.replayFile ?? ""}|${nowPlaying.endedAt ?? ""}`
+      : null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the keys are the triggers.
+  useEffect(() => refreshReplays(), [settledQueuedKey, settledPlayingKey, refreshReplays]);
   // Raised hands stay visible from the Settled tab, on the Active trigger.
   const raisedCount = roomAgents.filter((a) => a.state === "hand_raised").length;
 
@@ -220,20 +237,58 @@ export function App() {
     void audioController.play(entry);
   };
 
-  // Settled threads play a saved clip only (no daemon command, no synthesis).
-  // replay/ keeps the newest 20 clips room-wide, so an older thread's clip
-  // may be gone; its button shows that instead of offering a replay.
-  const settledWithClip = new Set(
-    settled.filter((s) => newestForSettled(replayAll, s.sessionId)).map((s) => s.sessionId),
-  );
-  const handleReplaySettled = (session: SettledSessionView) => {
+  // Settled cards (#166): one play button, resolved queued update (grant,
+  // billed), else saved clip (free), else the thread's last T3 message
+  // (play_settled_latest, billable). Before the replay list loads a card
+  // treats the clip as present, so the billable synthesis is never offered
+  // ahead of a free replay that may exist.
+  const settledPlay = (session: SettledSessionView): SettledPlay => {
+    if (session.queued) return "update";
+    if (!replayLoaded || newestForSettled(replayAll, session.sessionId)) return "replay";
+    return "latest";
+  };
+  const setLatest = (sessionId: string, on: boolean) =>
+    setLatestPending((prev) => {
+      if (prev.has(sessionId) === on) return prev;
+      const next = new Set(prev);
+      if (on) next.add(sessionId);
+      else next.delete(sessionId);
+      return next;
+    });
+  const handlePlaySettled = (session: SettledSessionView, play: SettledPlay) => {
     audioController.prime();
-    const entry = newestForSettled(replayAll, session.sessionId);
-    if (!entry) {
-      audioController.announce(`No saved clip for ${session.title || session.name}`);
+    if (play === "replay") {
+      const entry = newestForSettled(replayAll, session.sessionId);
+      if (!entry) {
+        audioController.announce(`No saved clip for ${session.title || session.name}`);
+        return;
+      }
+      void audioController.play(entry);
       return;
     }
-    void audioController.play(entry);
+    audioController.primeAck();
+    if (play === "update") {
+      client.grant(session.sessionId, prefs.output);
+      return;
+    }
+    const { sessionId } = session;
+    if (latestPending.has(sessionId)) return;
+    setLatest(sessionId, true);
+    const fail = () => {
+      refreshReplays(); // a refusal may mean a clip landed that the list hasn't seen
+      // The daemon explains a refusal the owner can act on (a failed play to
+      // clear) with a notice; the generic toast fires only without one.
+      window.setTimeout(() => {
+        const n = audioController.getNotice();
+        if (n && Date.now() - n.at < 3000) return;
+        audioController.announce("Couldn't play the latest message");
+      }, 500);
+    };
+    requestWithTimeout({ type: "play_settled_latest", sessionId, output: prefs.output })
+      .then((r) => {
+        if (!r.ok) fail();
+      }, fail)
+      .finally(() => setLatest(sessionId, false));
   };
 
   // Open the conversation sheet (§B1/§B2). Prime audio in this tap gesture so a
@@ -360,9 +415,12 @@ export function App() {
           <TabsContent value="settled">
             <SettledGrid
               settled={settled}
-              hasClip={(sessionId) => !replayLoaded || settledWithClip.has(sessionId)}
+              playFor={settledPlay}
+              isPending={(sessionId) =>
+                latestPending.has(sessionId) || selectGrantPending(state, sessionId)
+              }
               clock={clock}
-              onReplayLast={handleReplaySettled}
+              onPlay={handlePlaySettled}
             />
           </TabsContent>
         </Tabs>
