@@ -90,7 +90,7 @@ class PlaybackTest {
         assertEquals("saved.mp3", manager.tap(working).audio.await().first().file)
         assertEquals(0, grants)
     }
-    @Test fun postUsesCookieAndDoesNotRetryOrFollowRedirect() = runBlocking {
+    @Test fun postUsesLoopbackCookieAndDoesNotRetryOrFollowRedirect() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", server.url("/action-again")))
             val api = RoomApi(Connection.parse(server.url("/?t=testtoken").toString()))

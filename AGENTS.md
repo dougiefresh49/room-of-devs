@@ -499,11 +499,11 @@ in between doesn't reset this. The second identical failure is never news.
 
 ## Surfaces and verification
 
-Surfaces: the panel `main` window (normal activating NSWindow); the panel `dock` (NSPanel, float level, non-activating, all Spaces; Rust `lib.rs set_room_mode` is the mode authority); the mobile SPA (`/` and `/app`, token from `mobile_url.sh`); the phone audio path (`/live-audio/` chunked stream, `/replay-audio/` with Range, one speaker gate per client); tmux teams (spawn, resume, reply, live). Check the ones you touched. Output is audio plus two UIs, so "does it work" means trigger and observe:
+Surfaces: the panel `main` window (normal activating NSWindow); the panel `dock` (NSPanel, float level, non-activating, all Spaces; Rust `lib.rs set_room_mode` is the mode authority); the mobile SPA (`/` and `/app`; the phone opens the token-free tailnet URL from `mobile_url.sh` and gets in by Tailscale login, this Mac uses `mobile_url.sh --local`); the phone audio path (`/live-audio/` chunked stream, `/replay-audio/` with Range, one speaker gate per client); tmux teams (spawn, resume, reply, live). Check the ones you touched. Output is audio plus two UIs, so "does it work" means trigger and observe:
 
 1. Deploy the layer you changed.
 2. Trigger cheaply with `enqueue_manual.sh` and short text.
-3. Observe instead of listening: `logs/hook.log` traces ingest, gemini, elevenlabs, audio; `replay/` gains an MP3 + sidecar; queue files move to `played/`; `curl` `/snapshot`, `/thread/<id>`, `/action` with the mobile token. Panel visuals stage free with a fake speaking session.
+3. Observe instead of listening: `logs/hook.log` traces ingest, gemini, elevenlabs, audio; `replay/` gains an MP3 + sidecar; queue files move to `played/`; `curl` `/snapshot`, `/thread/<id>`, `/action` on `127.0.0.1` with the token from `mobile_url.sh --local` (the token counts only from loopback). Panel visuals stage free with a fake speaking session.
 4. UI checks need real computer use. Codex is one route (`codex-computer-use` skill; let it own the whole interact-diagnose-verify loop, reporting once); your own computer use is another. A one-shot chrome-devtools screenshot is the fallback; claude-in-chrome times out on the SSE stream.
 5. Live/call flows: mock-live harness first, the bounded paid lane only for what the mock cannot show.
 

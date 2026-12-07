@@ -22,16 +22,25 @@ class ProtocolTest {
         assertEquals("Summary", wireJson.decodeFromString<Replay>("""{"file":"a.mp3","title":"Summary"}""").title)
         assertEquals("Summary", wireJson.decodeFromString<NowPlaying>("""{"sessionId":"s","startedAt":"t","title":"Summary"}""").title)
     }
-    @Test fun mobileUrlSeparatesCredentialsFromOrigin() {
+    @Test fun roomUrlKeepsOnlyTheOrigin() {
+        assertEquals("http://100.100.1.2:4785/", Connection.parse("  http://100.100.1.2:4785/  ").base.toString())
+        // An old setup URL with its token still parses; off loopback the token is dropped, never kept.
         val c = Connection.parse("  http://example.test:7777/app/?t=abc_123#room  ")
         assertEquals("http://example.test:7777/", c.base.toString())
-        assertEquals("abc_123", c.token)
+        assertNull(c.token)
+        assertNull(Connection.parse("http://100.100.1.2:4785/?t=abc_123").token)
+        // Loopback (the emulator over adb reverse) keeps it, since the daemon honors it there.
+        val local = Connection.parse("http://127.0.0.1:4785/?t=abc_123")
+        assertEquals("abc_123", local.token)
+        assertFalse(local.url("replay-audio", "clip.mp3").toString().contains("abc_123"))
+        assertNull(Connection.parse("http://127.0.0.1:4785/?t=a%0Ab").token)
         assertFalse(c.url("replay-audio", "clip.mp3").toString().contains("abc_123"))
         assertFalse(c.toString().contains("abc_123"))
         assertEquals("https://example.test/", Connection.parse("https://example.test/?t=a").base.toString())
+        assertEquals("http://example.test/", Connection.parse("http://example.test/?x=1&t=a%0Ab").base.toString())
     }
-    @Test fun rejectsMissingTokenAndUnsafeSchemes() {
-        listOf("http://example.test/", "file:///tmp/key?t=abc", "https://user:pass@example.test/?t=abc", "https://example.test/?t=a%0Ab").forEach {
+    @Test fun rejectsUnsafeSchemesAndUserInfo() {
+        listOf("example.test/", "file:///tmp/key?t=abc", "https://user:pass@example.test/").forEach {
             assertTrue(it, runCatching { Connection.parse(it) }.isFailure)
         }
     }
