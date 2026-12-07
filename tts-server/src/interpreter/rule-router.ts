@@ -15,6 +15,7 @@ import {
   loadNicknames,
 } from "../config.js";
 import { getCharacter } from "../dynamic-response.js";
+import { holderAlive } from "../playback-locks.js";
 import { resolveEffectiveVoices, voiceHolderIds } from "../session-voice.js";
 
 const TEAM_MAP_PATH = join(TTS_DIR, "team_map.json");
@@ -317,9 +318,7 @@ export function matchIntent(transcript: string, _ctx: RouterContext = {}): Actio
 function lockBusy(): boolean {
   if (!existsSync(STREAM_LOCK)) return false;
   try {
-    const pid = Number(readFileSync(STREAM_LOCK, "utf-8").trim());
-    process.kill(pid, 0);
-    return true;
+    return holderAlive(readFileSync(STREAM_LOCK, "utf-8"));
   } catch {
     return false;
   }

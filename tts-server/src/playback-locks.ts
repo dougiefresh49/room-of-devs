@@ -1,40 +1,126 @@
-import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, renameSync } from "fs";
-import { STREAM_LOCK, PROCESSING_DIR } from "./config.js";
+import {
+  readFileSync,
+  writeFileSync,
+  unlinkSync,
+  mkdirSync,
+  linkSync,
+  openSync,
+  closeSync,
+  constants,
+} from "fs";
+import { STREAM_LOCK, PROCESSING_DIR, TTS_DIR } from "./config.js";
 import { log } from "./logger.js";
 import { join } from "path";
 
-export function isProcessing(basename: string): boolean {
-  const marker = join(PROCESSING_DIR, basename);
-  if (!existsSync(marker)) return false;
-  const pid = readFileSync(marker, "utf-8").trim();
+/**
+ * Whether the PID written in a lock or marker file names a live process.
+ * Empty, zero, negative or non-numeric content names nobody: Number("") is 0,
+ * and process.kill(0, 0) probes our own process group and succeeds, so an empty
+ * lock left by a holder killed mid-create used to read as live forever (#156).
+ */
+export function holderAlive(content: string): boolean {
+  const pid = Number(content.trim());
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
-    process.kill(Number(pid), 0);
+    process.kill(pid, 0);
     return true;
   } catch {
     return false;
   }
 }
 
+function readHolder(path: string): string | null {
+  try {
+    return readFileSync(path, "utf-8");
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Atomically remove a stale lock/marker file so exactly ONE contender may
- * proceed to re-create it. A bare unlink+wx pair races: two processes can
- * both observe the stale file, both unlink (the second deleting the first's
- * fresh claim), and both win. rename() is atomic — only one succeeds; the
- * loser gets ENOENT and must back off.
+ * Exclusive-create `path` holding our PID; throws (EEXIST) when it exists.
+ * The PID goes into a private temp file that is hard-linked into place, so the
+ * file never exists empty: a contender can't mistake a create in progress for
+ * a crashed holder and take it over (#156).
+ */
+function createWithPid(path: string): void {
+  // Short, fixed name in the TTS root, never beside the markers: a hard link
+  // needs only the same filesystem, and no queue basename (marker names) can
+  // collide with it or pass the 255-byte limit with a suffix.
+  const tmp = join(TTS_DIR, `.lock-new.${process.pid}`);
+  writeFileSync(tmp, String(process.pid));
+  try {
+    linkSync(tmp, path);
+  } finally {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      /* inert leftover */
+    }
+  }
+}
+
+export function isProcessing(basename: string): boolean {
+  const content = readHolder(join(PROCESSING_DIR, basename));
+  return content !== null && holderAlive(content);
+}
+
+// One guard serializes every stale reclaim (stream lock and markers alike).
+// open(2) with O_EXLOCK takes a flock on it, which the kernel drops when the
+// holder closes it, exits or dies, so the guard can never be left abandoned and
+// is never removed or aged out (removing a flock file would let two contenders
+// lock different inodes). Node doesn't export O_EXLOCK; 0x20 is its macOS
+// <fcntl.h> value, and this daemon only runs on macOS.
+const O_EXLOCK = 0x20;
+const RECLAIM_GUARD = join(TTS_DIR, ".reclaim-guard");
+// A holder keeps the guard for one read and one unlink, so contention clears
+// in microseconds. The cap only matters if a holder is suspended (Ctrl-Z on a
+// CLI play): the daemon's main thread then gives up instead of freezing.
+const GUARD_WAIT_MS = 250;
+const pause = new Int32Array(new SharedArrayBuffer(4));
+
+function openReclaimGuard(): number | null {
+  const deadline = Date.now() + GUARD_WAIT_MS;
+  for (;;) {
+    try {
+      return openSync(
+        RECLAIM_GUARD,
+        constants.O_RDWR | constants.O_CREAT | constants.O_NONBLOCK | O_EXLOCK,
+      );
+    } catch (err: any) {
+      if (err?.code !== "EAGAIN" || Date.now() >= deadline) {
+        log("audio", `takeoverStale: reclaim guard unavailable (${err?.code ?? err})`);
+        return null;
+      }
+      Atomics.wait(pause, 0, 0, 2);
+    }
+  }
+}
+
+/**
+ * Remove a stale lock/marker file so its contenders can race to re-create it
+ * (createWithPid lets exactly one win). The removal must never hit a fresh
+ * claim. A bare unlink, or a rename-then-verify, can: a contender acting on
+ * an older read of the dead PID removes or moves the winner's new file (#156).
+ * So it happens only under the reclaim guard, and only after re-reading the
+ * file there and finding its holder dead. While the guard is held, nobody
+ * else can remove the file and no fresh claim can replace it (the path is
+ * taken), so that read holds until the unlink.
  */
 function takeoverStale(path: string): boolean {
-  const quarantine = `${path}.stale.${process.pid}`;
+  const fd = openReclaimGuard();
+  if (fd === null) return false;
   try {
-    renameSync(path, quarantine);
+    const now = readHolder(path);
+    if (now === null) return true; // already gone: the caller's create races fairly
+    if (holderAlive(now)) return false; // a fresh claim
+    unlinkSync(path);
+    return true;
   } catch {
-    return false; // another process won the takeover (or holder came back)
+    return false;
+  } finally {
+    closeSync(fd);
   }
-  try {
-    unlinkSync(quarantine);
-  } catch {
-    /* best-effort — quarantine files are inert */
-  }
-  return true;
 }
 
 // Atomic claim: exclusive-create the marker so two processes (daemon +
@@ -44,13 +130,14 @@ export function claimProcessing(basename: string): boolean {
   mkdirSync(PROCESSING_DIR, { recursive: true });
   const marker = join(PROCESSING_DIR, basename);
   try {
-    writeFileSync(marker, String(process.pid), { flag: "wx" });
+    createWithPid(marker);
     return true;
   } catch {
-    if (isProcessing(basename)) return false; // live holder
+    const seen = readHolder(marker);
+    if (seen === null || holderAlive(seen)) return false; // released mid-check, or live holder
     if (!takeoverStale(marker)) return false; // lost the reclaim race
     try {
-      writeFileSync(marker, String(process.pid), { flag: "wx" });
+      createWithPid(marker);
       return true;
     } catch {
       return false;
@@ -74,7 +161,7 @@ export type LockToken = symbol;
 let heldToken: LockToken | null = null;
 
 function writeLockFile(): LockToken {
-  writeFileSync(STREAM_LOCK, String(process.pid), { flag: "wx" });
+  createWithPid(STREAM_LOCK);
   heldToken = Symbol("stream-lock");
   return heldToken;
 }
@@ -88,12 +175,8 @@ export function acquireLock(): LockToken | null {
     return writeLockFile();
   } catch {
     // Lock exists — take over only from a dead holder.
-    try {
-      process.kill(Number(readFileSync(STREAM_LOCK, "utf-8").trim()), 0);
-      return null; // live holder
-    } catch {
-      /* holder dead or lock unreadable — reclaim below */
-    }
+    const seen = readHolder(STREAM_LOCK);
+    if (seen === null || holderAlive(seen)) return null; // released mid-check (next poll gets it), or live holder
     if (!takeoverStale(STREAM_LOCK)) return null; // lost the reclaim race
     try {
       return writeLockFile();
@@ -118,15 +201,10 @@ export function waitForLock(timeoutMs = 600_000): Promise<LockToken> {
         resolve(token);
       } else if (Date.now() - start > timeoutMs) {
         // Only steal from a dead holder; if it's alive, keep waiting.
-        let holderAlive = false;
-        try {
-          const pid = Number(readFileSync(STREAM_LOCK, "utf-8").trim());
-          process.kill(pid, 0);
-          holderAlive = true;
-        } catch {}
-        const stolen = holderAlive ? null : acquireLock();
+        const seen = readHolder(STREAM_LOCK);
+        const stolen = seen !== null && holderAlive(seen) ? null : acquireLock();
         if (stolen) {
-          // acquireLock's wx path does the dead-holder takeover atomically —
+          // acquireLock does the dead-holder takeover under its guard —
           // a raw overwrite here could clobber a lock someone else just won.
           clearInterval(interval);
           log("audio", "Lock timeout — holder dead, stealing");
