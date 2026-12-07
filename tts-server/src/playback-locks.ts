@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, unlinkSync, mkdirSync, renameSync, linkSync } from "fs";
+import { readFileSync, writeFileSync, unlinkSync, mkdirSync, linkSync, statSync } from "fs";
 import { STREAM_LOCK, PROCESSING_DIR } from "./config.js";
 import { log } from "./logger.js";
 import { join } from "path";
@@ -54,45 +54,54 @@ export function isProcessing(basename: string): boolean {
 }
 
 /**
- * Atomically remove a stale lock/marker file so exactly ONE contender may
- * proceed to re-create it. A bare unlink+wx pair races: two processes can
- * both observe the stale file, both unlink (the second deleting the first's
- * fresh claim), and both win. rename() is atomic, so only one rename of the
- * stale file succeeds, but a contender that read the same dead PID a moment
- * later can still rename away the winner's FRESH file (#156). So after the
- * rename, the moved file must still hold the content judged stale; if not,
- * it was someone's live claim and goes back.
+ * Remove a stale lock/marker file so its contenders can race to re-create it
+ * (createWithPid lets exactly one win). The removal itself must never hit a
+ * fresh claim. A bare unlink, or a rename-then-verify, can: a contender acting
+ * on an older read of the dead PID removes or moves the winner's new file
+ * (#156). So removal happens only under a `.reclaim` guard, created the same
+ * exclusive way, and the file is removed only if it still holds the content
+ * judged stale. A fresh claim can't appear while the stale file sits at the
+ * path, and every other remover needs the guard, so the check holds until
+ * the unlink. Nothing ever moves or restores a file someone else owns.
  */
-function takeoverStale(path: string, seen: string): boolean {
-  const quarantine = `${path}.stale.${process.pid}`;
+function guardAgeMs(path: string): number {
   try {
-    renameSync(path, quarantine);
+    return Date.now() - statSync(path).mtimeMs;
   } catch {
-    return false; // another process won the takeover (or holder came back)
+    return 0;
   }
-  const moved = readHolder(quarantine);
-  if (moved === null || moved.trim() !== seen.trim()) {
-    // link, not rename: if a third contender created the file meanwhile,
-    // fail instead of clobbering its claim.
-    try {
-      linkSync(quarantine, path);
-    } catch (err: any) {
-      log(
-        "audio",
-        `takeoverStale: could not restore a live claim on ${path} (${err?.code ?? err})`,
-      );
+}
+
+function takeoverStale(path: string, seen: string): boolean {
+  const guard = `${path}.reclaim`;
+  try {
+    createWithPid(guard);
+  } catch {
+    // Another contender is mid-reclaim; the next poll retries. The guard is
+    // held only for the few sync calls below, so one whose holder died (or
+    // older than 10s, in case that PID was reused) is abandoned: clear it so
+    // it can't block every later reclaim.
+    const holder = readHolder(guard);
+    if (holder !== null && (!holderAlive(holder) || guardAgeMs(guard) > 10_000)) {
+      try {
+        unlinkSync(guard);
+      } catch {}
     }
-    try {
-      unlinkSync(quarantine);
-    } catch {}
     return false;
   }
   try {
-    unlinkSync(quarantine);
+    const now = readHolder(path);
+    if (now === null) return true; // already gone: the caller's create races fairly
+    if (now.trim() !== seen.trim() || holderAlive(now)) return false; // a fresh claim
+    unlinkSync(path);
+    return true;
   } catch {
-    /* best-effort — quarantine files are inert */
+    return false;
+  } finally {
+    try {
+      unlinkSync(guard);
+    } catch {}
   }
-  return true;
 }
 
 // Atomic claim: exclusive-create the marker so two processes (daemon +
@@ -176,7 +185,7 @@ export function waitForLock(timeoutMs = 600_000): Promise<LockToken> {
         const seen = readHolder(STREAM_LOCK);
         const stolen = seen !== null && holderAlive(seen) ? null : acquireLock();
         if (stolen) {
-          // acquireLock's wx path does the dead-holder takeover atomically —
+          // acquireLock does the dead-holder takeover under its guard —
           // a raw overwrite here could clobber a lock someone else just won.
           clearInterval(interval);
           log("audio", "Lock timeout — holder dead, stealing");

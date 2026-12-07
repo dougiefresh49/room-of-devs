@@ -3,6 +3,7 @@ import {
   appendFileSync,
   closeSync,
   existsSync,
+  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -117,12 +118,20 @@ function assertNoRealNowPlaying(): void {
   }
 }
 
+// Temp file + hard link, like playback-locks.ts createWithPid: the lock never
+// exists empty, so the daemon can't take an in-progress create for stale (#156).
 function acquireHarnessLock(): void {
+  const tmp = `${STREAM_LOCK}.new.${process.pid}`;
+  writeFileSync(tmp, String(process.pid));
+  let won = false;
   try {
-    writeFileSync(STREAM_LOCK, String(process.pid), { flag: "wx" });
-  } catch {
-    fail("refusing stream: stream lock exists");
-  }
+    linkSync(tmp, STREAM_LOCK);
+    won = true;
+  } catch {}
+  try {
+    unlinkSync(tmp);
+  } catch {}
+  if (!won) fail("refusing stream: stream lock exists");
 }
 
 function releaseHarnessLock(): void {
