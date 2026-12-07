@@ -176,7 +176,11 @@ interface RpcSocket {
   close(): void;
 }
 
-async function openRpcSocket(origin: string, ticket: string, signal: AbortSignal): Promise<RpcSocket> {
+async function openRpcSocket(
+  origin: string,
+  ticket: string,
+  signal: AbortSignal,
+): Promise<RpcSocket> {
   if (signal.aborted) throw new ReplyFailure("t3_timeout");
   const url = new URL("/ws", origin);
   url.protocol = "ws:";
@@ -189,7 +193,10 @@ async function openRpcSocket(origin: string, ticket: string, signal: AbortSignal
     throw new ReplyFailure("t3_unreachable"); // no socket, so no frame ever left
   }
   ws.binaryType = "arraybuffer";
-  const pending = new Map<string, { resolve(exit: unknown): void; reject(f: ReplyFailure): void }>();
+  const pending = new Map<
+    string,
+    { resolve(exit: unknown): void; reject(f: ReplyFailure): void }
+  >();
   let rejectOpen: (f: ReplyFailure) => void = () => {};
   // Abort settles everything at once rather than waiting on a close handshake.
   const failAll = () => {
@@ -207,18 +214,30 @@ async function openRpcSocket(origin: string, ticket: string, signal: AbortSignal
     signal.removeEventListener("abort", onAbort);
     failAll();
   });
+  // Some Node builds emit `error` with no `close` on a failed upgrade; settle
+  // on either so the pre-send retry runs instead of waiting out the deadline.
+  ws.addEventListener("error", () => {
+    failAll();
+    ws.close();
+  });
   ws.addEventListener("message", (event) => {
     let frames: unknown;
     try {
-      const raw = typeof event.data === "string" ? event.data : Buffer.from(event.data).toString("utf-8");
+      const raw =
+        typeof event.data === "string" ? event.data : Buffer.from(event.data).toString("utf-8");
       frames = JSON.parse(raw);
     } catch {
       return; // unattributable; a dispatch waiting on it ends ambiguous at close/timeout
     }
     for (const frame of Array.isArray(frames) ? frames : [frames]) {
-      const { _tag, requestId, exit } = (frame ?? {}) as { _tag?: unknown; requestId?: unknown; exit?: unknown };
+      const { _tag, requestId, exit } = (frame ?? {}) as {
+        _tag?: unknown;
+        requestId?: unknown;
+        exit?: unknown;
+      };
       if (_tag === "Defect") ws.close();
-      const waiter = _tag === "Exit" && typeof requestId === "string" ? pending.get(requestId) : undefined;
+      const waiter =
+        _tag === "Exit" && typeof requestId === "string" ? pending.get(requestId) : undefined;
       if (waiter) {
         pending.delete(requestId as string);
         waiter.resolve(exit);
@@ -240,12 +259,21 @@ async function openRpcSocket(origin: string, ticket: string, signal: AbortSignal
         throw new ReplyFailure(signal.aborted ? "t3_timeout" : "t3_unreachable");
       }
       const exit = await new Promise<unknown>((resolve, reject) => {
-        pending.set(id, { resolve, reject: (f) => reject(new ReplyFailure(f.code, false, dispatch)) });
+        pending.set(id, {
+          resolve,
+          reject: (f) => reject(new ReplyFailure(f.code, false, dispatch)),
+        });
         ws.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
       });
-      const { _tag, value, cause } = (exit ?? {}) as { _tag?: unknown; value?: unknown; cause?: unknown };
+      const { _tag, value, cause } = (exit ?? {}) as {
+        _tag?: unknown;
+        value?: unknown;
+        cause?: unknown;
+      };
       if (_tag === "Success") return value;
-      const causes = Array.isArray(cause) ? (cause as { _tag?: unknown; error?: { _tag?: unknown } }[]) : [];
+      const causes = Array.isArray(cause)
+        ? (cause as { _tag?: unknown; error?: { _tag?: unknown } }[])
+        : [];
       if (causes.some((c) => c?.error?._tag === "EnvironmentAuthorizationError")) {
         invalidateT3BearerCache();
         throw new ReplyFailure("auth_expired");
@@ -333,7 +361,10 @@ async function sendAttempt(
     `${origin}/api/orchestration/threads/${encodeURIComponent(threadId)}`,
     {
       method: "GET",
-      headers: { Authorization: `Bearer ${token}`, "x-t3-orchestration-protocol": ORCHESTRATION_PROTOCOL },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "x-t3-orchestration-protocol": ORCHESTRATION_PROTOCOL,
+      },
     },
     signal,
   );
@@ -353,7 +384,9 @@ async function sendAttempt(
   );
   authFailure(mint);
   if (!mint.ok) throw new ReplyFailure("t3_unreachable", mint.status >= 500);
-  const ticket = ((await responseJson(mint, signal, "t3_unreachable")) as { ticket?: unknown } | null)?.ticket;
+  const ticket = (
+    (await responseJson(mint, signal, "t3_unreachable")) as { ticket?: unknown } | null
+  )?.ticket;
   if (typeof ticket !== "string" || !ticket) throw new ReplyFailure("t3_unreachable");
 
   const socket = await openRpcSocket(origin, ticket, signal);
