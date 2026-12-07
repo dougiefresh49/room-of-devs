@@ -1,12 +1,24 @@
 name: Release Android
+# A merge to main that touches android/ (or this file) tags android-v0.1.<count>
+# and publishes it as the latest release. <count> is the versionCode Gradle reads
+# from `git rev-list --count HEAD`, so each release installs over the last.
+# Paths filters don't apply to tag pushes, so a hand-pushed android-v* tag
+# still releases. A manual dispatch builds the artifact only.
 on:
   push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android-release.yml'
     tags: ['android-v*']
   workflow_dispatch:
 
+# Queue, never cancel a running release: cancelling one could leave a tag with
+# no APK. A newer main push still replaces a run that is only pending, so the
+# newest merge always releases and versions only go up.
 concurrency:
   group: android-release-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -26,6 +38,9 @@ jobs:
             android/**/*.gradle*
             android/gradle/wrapper/gradle-wrapper.properties
       - uses: android-actions/setup-android@v4
+      - name: Read version
+        id: version
+        run: echo "count=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
       - name: Install CI SDK
         run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
       - name: Prepare release keystore
@@ -63,6 +78,15 @@ jobs:
           files: android/RoomOfDevs.apk
           generate_release_notes: true
           make_latest: false
+      - name: Release main build
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: android-v0.1.${{ steps.version.outputs.count }}
+          target_commitish: ${{ github.sha }}
+          files: android/RoomOfDevs.apk
+          generate_release_notes: true
+          make_latest: true
       - name: Remove release keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/room-release.p12"
