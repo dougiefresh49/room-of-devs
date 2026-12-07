@@ -171,6 +171,11 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
     // own store covers the turn that settled it, queued before the reaper
     // records the thread.
     if (auto && sessionId && isSettledThread(sessionId)) {
+      if (isIntermediate) {
+        log("server", `settled thread — dropping intermediate ${name}`);
+        moveToPlayed(filePath);
+        return;
+      }
       log("server", `settled thread — leaving ${name} queued for a tap`);
       return;
     }
@@ -243,6 +248,11 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
 
     // T3 may have settled the thread while this item waited on the lock.
     if (auto && sessionId && isSettledThread(sessionId)) {
+      if (isIntermediate) {
+        log("server", `settled during lock wait — dropping intermediate ${name}`);
+        moveToPlayed(filePath);
+        return;
+      }
       log("server", `settled during lock wait — leaving ${name} queued for a tap`);
       return;
     }

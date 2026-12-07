@@ -175,6 +175,15 @@ function speakTextNow(sessionId: string, text: string, output?: "mac" | "phone")
 // records the hash, then writes the file, in two steps (#166).
 const TURN_IN_TRANSIT_MS = 60_000;
 
+/** failed/ (not yet acked) holds a queue item of this session. */
+function hasUnackedFailure(shortSession: string): boolean {
+  try {
+    return readdirSync(FAILED_DIR).some((f) => f.endsWith(`-cc-${shortSession}.json`));
+  } catch {
+    return false;
+  }
+}
+
 /** Grant a settled thread's queued update (normal grant path, billed once). */
 function grantSettled(sessionId: string, output?: "mac" | "phone"): void {
   runScript("grant_floor.sh", [sessionId], output === "phone" ? { CR_OUTPUT: "phone" } : undefined);
@@ -187,10 +196,11 @@ function grantSettled(sessionId: string, output?: "mac" | "phone"): void {
  * that, so every protection a queued update has applies (processing claim,
  * phone-grant admission, mute) and a SessionEnd ingest of the same turn
  * dedups against it. Billable, so it is the last resort: refused while a
- * saved clip exists (the phone replays that, free), while the session's
- * process is alive (its SessionEnd may still queue this turn), and while a
- * same-text turn is in transit. An older recorded turn may be queued again
- * on this explicit tap, so a thread whose clip was pruned can be heard.
+ * saved clip exists (the phone replays that, free), while a paid play of
+ * this session sits unacked in failed/, while the session's process is
+ * alive (its SessionEnd may still queue this turn), and while a same-text
+ * turn is in transit. An older recorded turn may be queued again on this
+ * explicit tap, so a thread whose clip was pruned can be heard (rows 52, 53).
  */
 function playSettledLatest(sessionId: string, output?: "mac" | "phone"): boolean {
   const entry = settledEntry(sessionId);
@@ -216,11 +226,14 @@ function playSettledLatest(sessionId: string, output?: "mac" | "phone"): boolean
     return true;
   }
   if (hasSavedUpdate(sessionId)) return refuse("a saved clip exists (replay it)");
+  // A paid play that failed is never re-bought by a tap; clearing the failed
+  // badge (which moves it to failed/acked/) is the owner's go-ahead.
+  if (hasUnackedFailure(short))
+    return refuse("a paid play failed (clear the failed badge to retry)");
   const pid = registryPidBySessionId().get(sessionId);
   if (pid != null && isPidAlive(pid)) return refuse("the session is still ending");
   const text = t3LastAssistantText(entry.threadId)?.trim();
   if (!text) return refuse("no assistant message in T3's store");
-  if (!admitted()) return refuse("a phone grant is still synthesizing");
   let why = "";
   const queued = withTurnClaim(text, short, (sameTurnAgeMs) => {
     if (sameTurnAgeMs !== null && sameTurnAgeMs < TURN_IN_TRANSIT_MS) {
@@ -230,6 +243,10 @@ function playSettledLatest(sessionId: string, output?: "mac" | "phone"): boolean
     // Re-checked under the claim: an ingest may have queued it meanwhile.
     if (hasQueuedItems(sessionId)) {
       why = "an update was queued meanwhile";
+      return false;
+    }
+    if (!admitted()) {
+      why = "a phone grant is still synthesizing";
       return false;
     }
     const now = Date.now();
@@ -260,7 +277,8 @@ function playSettledLatest(sessionId: string, output?: "mac" | "phone"): boolean
   if (queued === null) return refuse("an ingest holds this turn's claim");
   if (!queued) {
     // Queued meanwhile: that update is the latest, so grant it.
-    if (hasQueuedItems(sessionId)) {
+    if (why === "an update was queued meanwhile" && hasQueuedItems(sessionId)) {
+      if (!admitted()) return refuse("a phone grant is still synthesizing");
       grantSettled(sessionId, output);
       return true;
     }

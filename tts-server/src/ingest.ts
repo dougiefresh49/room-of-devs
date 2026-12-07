@@ -222,10 +222,11 @@ const filepath = join(QUEUE_DIR, filename);
 
 // A thread the reaper already settled and cleaned stays off Active: its
 // update waits, silently, for a tap on the Settled tab (#166).
-const settledAway =
+const isSettledAway = () =>
   sessionId !== "unknown" &&
   settledEntry(sessionId) !== null &&
   !existsSync(join(STATE_DIR, `${sessionId}.json`));
+const settledAway = isSettledAway();
 
 mkdirSync(QUEUE_DIR, { recursive: true });
 supersedePendingQueue(shortSession, sessionId, settledAway);
@@ -252,7 +253,9 @@ log("ingest", `Queued: ${filename} (${text.length} chars)`);
 // Raise the hand for this session (has an undelivered update). Mute check
 // first — muted sessions never raise hands. setSessionState keeps the existing
 // raisedAt if already raised (supersede keeps FIFO position).
-if (!settledAway && sessionId !== "unknown" && !loadMutedSessions().includes(sessionId)) {
+// Re-checked here: the reaper may have cleaned the card since the queue write.
+const settledNow = settledAway || isSettledAway();
+if (!settledNow && sessionId !== "unknown" && !loadMutedSessions().includes(sessionId)) {
   // Settle-final runs for a T3 card the reaper may already have cleaned; the
   // raised card must stay sdk so the settled reaper holds it, not the pid one.
   setSessionState(sessionId, "hand_raised", settleFinal ? { sdk: true } : undefined);
@@ -260,7 +263,7 @@ if (!settledAway && sessionId !== "unknown" && !loadMutedSessions().includes(ses
 
 const scriptsDir = join(TTS_DIR, "scripts");
 const notifyScript = join(scriptsDir, "notify_queued.sh");
-if (!settledAway && existsSync(notifyScript)) {
+if (!settledNow && existsSync(notifyScript)) {
   try {
     spawnSync("bash", [notifyScript, filepath], { stdio: "ignore" });
   } catch {}

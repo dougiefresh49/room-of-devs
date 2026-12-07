@@ -47,7 +47,9 @@ export function withTurnClaim(
   decide: (sameTurnAgeMs: number | null) => boolean,
 ): boolean | null {
   const dedupFile = join(TTS_DIR, `.last_cc_hash_${shortSession}`);
-  const hash = createHash("md5").update(text).digest("hex").slice(0, 12);
+  // Whitespace-blind: T3's stored message and the transcript's joined text
+  // blocks are the same turn with different spacing (#166).
+  const hash = createHash("md5").update(text.replace(/\s+/g, "")).digest("hex").slice(0, 12);
   const claim = join(TTS_DIR, `.cc_claim_${shortSession}_${hash}`);
   try {
     closeSync(openSync(claim, "wx"));
