@@ -20,14 +20,12 @@ import {
   clearProcessing,
   waitForLock,
   releaseLock,
-  acquireLock,
   type LockToken,
 } from "./playback-locks.js";
 import { stopCurrent } from "./player-process.js";
 import { playStreamBuffer, awaitPendingDrain } from "./stream-playback.js";
 import { activePhoneGrantId, isUnexpiredPhoneGrant, type PlaybackContext } from "./now-playing.js";
 import type { ReplayMeta } from "./replay-store.js";
-import { getPhrasesForVoice, playRandomPhrase } from "./phrases.js";
 import { seedStateOnStartup } from "./state.js";
 import { reconcileSessionLineage } from "./session-lineage.js";
 import { isLiveSession, isLiveMuted } from "./live-mode.js";
@@ -91,20 +89,6 @@ function truncateForTTS(text: string, limit = TTS_CHAR_CAP): string {
     result = result ? result + " " + s : s;
   }
   return result || text.slice(0, limit);
-}
-
-async function maybePlayVictoryLine(voiceId: string): Promise<void> {
-  if (Math.random() >= 0.25) return;
-  if (getPhrasesForVoice(voiceId, "done").length === 0) return;
-  const lock = acquireLock();
-  if (!lock) return;
-  try {
-    await playRandomPhrase(voiceId, "done", "meta");
-  } catch (err: any) {
-    log("server", `Victory line skipped: ${err?.message ?? err}`);
-  } finally {
-    releaseLock(lock);
-  }
 }
 
 // Is a NEWER live-cc item for the same session already queued? Older
@@ -372,13 +356,6 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
     // the audio is already saved in replay/.
     if (code !== 0) {
       log("server", `Playback exited ${code} for ${name} (stopped?)`);
-    } else if (
-      process.env.CR_GRANTED === "1" &&
-      process.env.CR_OUTPUT !== "phone" &&
-      sessionId &&
-      loadConfig().victory_lines
-    ) {
-      await maybePlayVictoryLine(voiceId);
     }
     // Phone sink already moved it via onPersisted — if the item is still in
     // queue/ after a phone-sink failure, no durable audio was saved: failed/,

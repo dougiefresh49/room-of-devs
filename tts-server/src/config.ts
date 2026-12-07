@@ -64,8 +64,6 @@ export interface Config {
   // Experimental: auto-hold the room while a meeting app is frontmost/recent.
   dnd_auto: boolean;
   dnd_apps: string[];
-  // Play a cached in-character "done" phrase after a granted item (~25% chance).
-  victory_lines: boolean;
   // Conversational interpreter (Stage 1) — PTT intent routing in-daemon.
   interpreter_enabled: boolean;
   interpreter_model: string;
@@ -90,7 +88,6 @@ const DEFAULTS: Config = {
   mobile_port: 4785,
   dnd_auto: false,
   dnd_apps: ["zoom.us", "FaceTime", "Microsoft Teams", "Webex"],
-  victory_lines: true,
   interpreter_enabled: true,
   interpreter_model: "gemini-3.5-flash-lite",
   interpreter_timeout_ms: 4000,
@@ -114,7 +111,6 @@ const ConfigSchema = v.object({
   mobile_port: v.number(),
   dnd_auto: v.boolean(),
   dnd_apps: v.array(v.string()),
-  victory_lines: v.boolean(),
   interpreter_enabled: v.boolean(),
   interpreter_model: v.string(),
   interpreter_timeout_ms: v.number(),
