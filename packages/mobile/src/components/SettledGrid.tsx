@@ -105,7 +105,7 @@ function SettledCard({
           onClick={onPlay}
           disabled={pending}
           aria-busy={pending || undefined}
-          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-line-strong px-4 py-2 text-sm font-medium text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default disabled:border-line disabled:text-fg-faint disabled:hover:bg-transparent disabled:hover:text-fg-faint"
+          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-line-strong px-4 py-2 text-sm font-medium text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default disabled:border-line disabled:text-fg-faint disabled:hover:bg-transparent disabled:hover:text-fg-faint [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:fill-current"
         >
           {play === "replay" ? <IconPlay /> : <IconSparkle />} {PLAY_LABEL[play]}
         </button>
