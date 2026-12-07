@@ -147,6 +147,7 @@ export function startPlayReplay(file: string, offsetSec = 0): boolean {
   );
 
   let child: ChildProcess | null = null;
+  let published = false;
   let stopHealer = () => {};
   let settled = false;
   const settle = () => {
@@ -155,17 +156,23 @@ export function startPlayReplay(file: string, offsetSec = 0): boolean {
     stopHealer();
     if (playerRef.current === child) playerRef.current = null;
     removePidFiles();
-    clearNowPlaying();
+    // Only a frame this replay wrote: a failed write leaves an older one
+    // (a phone grant's) in place, and it stays.
+    if (published) clearNowPlaying();
     endSessionPlayback(ctx);
     releaseLock(lock);
   };
 
   // Everything between acquire and the close handler runs under this try: a
   // throw here used to hold the lock until a daemon restart (#157).
-  let published = false;
   try {
-    beginSessionPlayback(ctx, meta, startedAt, residual);
-    published = true;
+    // Now-playing is display only: a failed write doesn't stop the replay.
+    try {
+      beginSessionPlayback(ctx, meta, startedAt, residual);
+      published = true;
+    } catch (err: any) {
+      log("audio", `play_replay now-playing write failed, playing anyway: ${err?.message ?? err}`);
+    }
     // Surface the file on now-playing so phone handoff can resume the same track.
     if (ctx !== "meta" && ctx.sessionId) {
       stampReplayFileCas(ctx.sessionId, startedAt, file);
@@ -191,11 +198,8 @@ export function startPlayReplay(file: string, offsetSec = 0): boolean {
       child.kill("SIGTERM");
       return false;
     }
-    // Nothing spawned. Clear now-playing only if this replay wrote it, so an
-    // older phone grant's frame survives.
-    if (published) clearNowPlaying();
-    endSessionPlayback(ctx);
-    releaseLock(lock);
+    // Nothing spawned, so no close will come: settle here.
+    settle();
     return false;
   }
   return true;

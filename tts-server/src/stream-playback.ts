@@ -233,7 +233,12 @@ export function playStreamBuffer(
         } catch {}
       };
 
-      beginSessionPlayback(ctx, replayMeta, startedAt, tempoRate);
+      // Now-playing is display only: a failed write must not drop paid audio.
+      try {
+        beginSessionPlayback(ctx, replayMeta, startedAt, tempoRate);
+      } catch (err: any) {
+        log("audio", `Now-playing write failed, playing anyway: ${err?.message ?? err}`);
+      }
       const child = spawn("ffplay", ffplayArgs, {
         stdio: ["pipe", "ignore", "ignore"],
       });
