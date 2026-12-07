@@ -37,15 +37,8 @@ const action = process.argv[2];
 const sessionId = process.argv[3] || "";
 const textArg = resolveTextArg(process.argv);
 
-// Synthetic background/subagent <task-notification> prompts aren't real user
-// prompts.
-const syntheticPrompt = /^\s*<task-notification\b/.test(textArg);
-
 // Muted sessions stay silent — checked BEFORE any Gemini/ElevenLabs call.
 if (sessionId && loadMutedSessions().includes(sessionId)) {
-  // A phone-reply marker never expires (#182), so the muted turn it was for
-  // consumes it, or it would claim an unrelated prompt after unmute.
-  if (action === "prompt-submitted" && !syntheticPrompt) consumePendingPhoneAck(sessionId);
   log("signal", `Session ${sessionId} muted — skipping ${action}`);
   process.exit(0);
 }
@@ -66,9 +59,9 @@ const voiceId = resolveVoiceId(sessionId);
 const sessionName = (sessionId && lookupSessionName(sessionId)) || undefined;
 
 if (action === "prompt-submitted") {
-  // Synthetic prompts skip before any side effects (no purge, no state flip,
-  // no ack).
-  if (syntheticPrompt) {
+  // Synthetic background/subagent <task-notification> prompts aren't real user
+  // prompts — skip before any side effects (no purge, no state flip, no ack).
+  if (/^\s*<task-notification\b/.test(textArg)) {
     log("signal", "Synthetic task-notification prompt — skipping");
     process.exit(0);
   }
