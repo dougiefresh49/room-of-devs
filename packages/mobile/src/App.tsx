@@ -17,7 +17,8 @@
  * Deferred to chunk E (clean seams): chat/thread, call view, reply composer.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { AgentView, Command } from "@room/protocol";
+import type { AgentView, Command, SettledSessionView } from "@room/protocol";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@room/ui";
 import {
   selectConnected,
   selectGrantPending,
@@ -42,6 +43,7 @@ import {
 import { convo } from "./convo-state.js";
 import { Header } from "./components/Header.js";
 import { RoomGrid } from "./components/RoomGrid.js";
+import { SettledGrid } from "./components/SettledGrid.js";
 import { HiddenDevs } from "./components/HiddenDevs.js";
 import { ReplayHistory } from "./components/ReplayHistory.js";
 import { MiniPlayer } from "./components/MiniPlayer.js";
@@ -107,8 +109,11 @@ function entryRawName(entry: ReplayEntry, agents: AgentView[]): string {
   return (agent?.name ?? "").trim();
 }
 
-/** Newest cached clip for an agent: by sessionId, else by session name. */
-function newestForAgent(all: ReplayEntry[], agent: AgentView): ReplayEntry | undefined {
+/** Newest cached clip for an agent (or a settled thread): by sessionId, else by session name. */
+function newestForAgent(
+  all: ReplayEntry[],
+  agent: Pick<AgentView, "sessionId" | "name">,
+): ReplayEntry | undefined {
   return (
     all.find((e) => e.sessionId === agent.sessionId) ??
     all.find((e) => (e.sessionName ?? "").trim() === agent.name.trim())
@@ -121,6 +126,8 @@ export function App() {
   const clock = useClock();
   const catchUp = useCatchUp();
   const [pickerOpen, setPickerOpen] = useState(false);
+  // Active / Settled switch (#134): per-device view state, Active on load.
+  const [roomTab, setRoomTab] = useState<"active" | "settled">("active");
   const { all: replayAll } = useReplayList();
 
   const connected = selectConnected(state);
@@ -130,6 +137,7 @@ export function App() {
   const nowPlaying = snapshot?.nowPlaying ?? null;
   const allAgents = selectVisibleAgents(state);
   const roomAgents = allAgents.filter((agent) => !isHiddenName(agent.name));
+  const settled = snapshot?.settled ?? [];
 
   // Feed every snapshot frame to the audio controller — grant-to-phone pickup,
   // Mac↔phone handoff, and live finalize all settle from these frames — AND to
@@ -191,15 +199,20 @@ export function App() {
     client.send({ type: "clear_failed" });
   };
 
-  const handleReplayLast = (agent: AgentView) => {
+  // Plays a saved clip only (no daemon command, no synthesis), so a settled
+  // thread replays the same way: its sidecars keep the sessionId and name.
+  const replayLast = (who: Pick<AgentView, "sessionId" | "name">, label: string) => {
     audioController.prime();
-    const entry = newestForAgent(replayAll, agent);
+    const entry = newestForAgent(replayAll, who);
     if (!entry) {
-      audioController.announce(`No replays yet for ${agent.label || agent.name}`);
+      audioController.announce(`No replays yet for ${label}`);
       return;
     }
     void audioController.play(entry);
   };
+  const handleReplayLast = (agent: AgentView) => replayLast(agent, agent.label || agent.name);
+  const handleReplaySettled = (session: SettledSessionView) =>
+    replayLast(session, session.character ?? session.name);
 
   // Open the conversation sheet (§B1/§B2). Prime audio in this tap gesture so a
   // later SSE-driven clip / ack can autoplay (§B3: prime on entry); onto a live
@@ -266,24 +279,49 @@ export function App() {
       />
 
       <main className="mx-auto w-full max-w-xl px-4 py-4 pb-28">
-        <RoomGrid
-          agents={roomAgents}
-          nowPlaying={nowPlaying}
-          clock={clock}
-          output={prefs.output}
-          isGrantPending={(sessionId) => selectGrantPending(state, sessionId)}
-          onGrant={handleGrant}
-          onReplayLast={handleReplayLast}
-          onChat={handleChat}
-          onHide={handleHide}
-          onDismiss={handleDismiss}
-        />
+        <Tabs value={roomTab} onValueChange={(v) => setRoomTab(v as "active" | "settled")}>
+          <TabsList
+            aria-label="Room view"
+            className="mb-3 grid grid-cols-2 rounded-lg border border-line-strong p-0.5"
+          >
+            <TabsTrigger value="active" className="py-2 text-sm">
+              Active
+            </TabsTrigger>
+            <TabsTrigger value="settled" className="py-2 text-sm">
+              Settled
+              {settled.length > 0 ? (
+                <span className="font-[family-name:var(--rig-mono)] text-[11px] text-fg-faint">
+                  {settled.length}
+                </span>
+              ) : null}
+            </TabsTrigger>
+          </TabsList>
 
-        <HiddenDevs
-          hiddenNames={prefs.hiddenNames}
-          agents={allAgents}
-          onShow={(rawName) => setDevHidden(rawName, false)}
-        />
+          <TabsContent value="active">
+            <RoomGrid
+              agents={roomAgents}
+              nowPlaying={nowPlaying}
+              clock={clock}
+              output={prefs.output}
+              isGrantPending={(sessionId) => selectGrantPending(state, sessionId)}
+              onGrant={handleGrant}
+              onReplayLast={handleReplayLast}
+              onChat={handleChat}
+              onHide={handleHide}
+              onDismiss={handleDismiss}
+            />
+
+            <HiddenDevs
+              hiddenNames={prefs.hiddenNames}
+              agents={allAgents}
+              onShow={(rawName) => setDevHidden(rawName, false)}
+            />
+          </TabsContent>
+
+          <TabsContent value="settled">
+            <SettledGrid settled={settled} clock={clock} onReplayLast={handleReplaySettled} />
+          </TabsContent>
+        </Tabs>
 
         <ReplayHistory
           entries={visibleReplays}

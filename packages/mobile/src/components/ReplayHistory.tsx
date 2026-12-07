@@ -13,6 +13,7 @@ import type { AgentView } from "@room/protocol";
 import { ProjectChip } from "@room/ui";
 import type { ReplayEntry } from "../api.js";
 import { usePlayingFile } from "../audio/react.js";
+import { timeAgo } from "../time.js";
 import { Avatar } from "./Avatar.js";
 
 interface ReplayHistoryProps {
@@ -123,17 +124,4 @@ function entryName(entry: ReplayEntry, agent: AgentView | undefined): string {
 function preview(entry: ReplayEntry): string {
   const t = entry.textPreview || entry.spokenText || "";
   return t.length > 90 ? `${t.slice(0, 90)}…` : t;
-}
-
-function timeAgo(ts: string | undefined): string {
-  if (!ts) return "";
-  const t = Date.parse(ts);
-  if (!Number.isFinite(t)) return "";
-  const sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
-  if (sec < 60) return `${sec}s ago`;
-  const min = Math.floor(sec / 60);
-  if (min < 60) return `${min}m ago`;
-  const hr = Math.floor(min / 60);
-  if (hr < 48) return `${hr}h ago`;
-  return `${Math.floor(hr / 24)}d ago`;
 }

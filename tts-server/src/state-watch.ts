@@ -29,6 +29,7 @@ import {
   type PhoneAck,
 } from "./live-mode.js";
 import { T3_AUTH_REV_PATH, invalidateT3BearerCache, t3ReplyProvisioned } from "./t3-reply.js";
+import { T3_SETTLED_PATH, loadSettledSessions } from "./t3-settled.js";
 
 const HOLD_ROOM_PATH = join(TTS_DIR, ".hold-room.json");
 const PAUSED_FLAG_PATH = join(TTS_DIR, ".playback-paused");
@@ -36,7 +37,7 @@ const PAUSED_FLAG_PATH = join(TTS_DIR, ".playback-paused");
 // Wire shapes live in the shared protocol package (packages/protocol in the
 // repo; staged into src/protocol/ by tts-server.sh). Re-exported so existing
 // daemon imports keep working.
-import type { AgentView, PanelSnapshot } from "./protocol/index.js";
+import type { AgentView, PanelSnapshot, SettledSessionView } from "./protocol/index.js";
 import { PROTOCOL_VERSION } from "./protocol/index.js";
 export type { AgentView, PanelSnapshot };
 
@@ -404,22 +405,46 @@ function countFailedItems(): number {
   }
 }
 
+/**
+ * Settled T3 threads for the phone's Settled tab (#134), read from the one
+ * settled record (#102). Bounded by that record's 3-day TTL, no count cap;
+ * newest cleanedAt first. A session with a card in the room is left out: a
+ * restored card belongs on Active.
+ */
+function buildSettled(agents: AgentView[]): SettledSessionView[] {
+  const inRoom = new Set(agents.map((a) => a.sessionId));
+  return Object.values(loadSettledSessions())
+    .filter((e) => !inRoom.has(e.sessionId))
+    .map((e) => ({
+      sessionId: e.sessionId,
+      threadId: e.threadId,
+      title: e.title,
+      name: e.name,
+      character: typeof e.character === "string" ? e.character : null,
+      project: typeof e.project === "string" ? e.project : null,
+      cleanedAt: e.cleanedAt,
+    }))
+    .sort((a, b) => (Date.parse(b.cleanedAt) || 0) - (Date.parse(a.cleanedAt) || 0));
+}
+
 export function buildPanelSnapshot(): PanelSnapshot {
   const now = Date.now();
   if (cachedSnapshot && now - cachedSnapshotAt < SNAPSHOT_TTL_MS) {
     return cachedSnapshot;
   }
+  const agents = buildSnapshot();
   cachedSnapshot = {
     rev: ++snapshotRev,
     epoch: snapshotEpoch,
     protocolVersion: PROTOCOL_VERSION,
-    agents: buildSnapshot(),
+    agents,
     nowPlaying: readNowPlaying(),
     roomHeld: isRoomHeld(),
     triageFocus: readTriageFocus(),
     paused: existsSync(PAUSED_FLAG_PATH),
     phoneAck: readFreshPhoneAck(),
     failedCount: countFailedItems(),
+    settled: buildSettled(agents),
   };
   cachedSnapshotAt = now;
   return cachedSnapshot;
@@ -455,6 +480,8 @@ export function startStateWatch(): void {
         LIVE_SESSIONS_PATH,
         PHONE_ACK_PATH,
         T3_AUTH_REV_PATH,
+        // Settled list (#134): the reaper records, the restore pass drops.
+        T3_SETTLED_PATH,
       ].map((p) => basename(p)),
     );
     const relevant = (path: string) =>
