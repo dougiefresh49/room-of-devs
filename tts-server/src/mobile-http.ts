@@ -25,6 +25,7 @@ import {
 } from "./services/commands.js";
 import { pickerPayload } from "./session-catalog.js";
 import { log } from "./logger.js";
+import { t3BrowserAuth } from "./t3-browser-auth.js";
 import { transcriptThread } from "./services/transcript.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -491,15 +492,23 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   const url = new URL(req.url ?? "/", `http://${host}`);
   const method = req.method ?? "GET";
 
+  // Static token first (panel, Android app); otherwise a T3 Code browser
+  // session cookie that T3 itself vouches for (#72).
   const reqToken = extractToken(req, url);
-  if (!reqToken || !tokensEqual(reqToken, token)) {
-    unauthorized(res);
-    return;
-  }
-
-  // Seed cookie from a successful ?t= page load (and any authenticated hit).
-  if (url.searchParams.has("t")) {
-    setAuthCookie(res, token);
+  let rateKey: string;
+  if (reqToken && tokensEqual(reqToken, token)) {
+    rateKey = reqToken;
+    // Seed cookie from a successful ?t= page load (and any authenticated hit).
+    if (url.searchParams.has("t")) {
+      setAuthCookie(res, token);
+    }
+  } else {
+    const t3 = await t3BrowserAuth(req.headers.cookie);
+    if (!t3) {
+      unauthorized(res);
+      return;
+    }
+    rateKey = t3.key;
   }
 
   const path = url.pathname;
@@ -721,7 +730,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   }
 
   if (method === "POST" && path === "/action") {
-    if (actionRateLimited(reqToken)) {
+    if (actionRateLimited(rateKey)) {
       res.setHeader("Retry-After", String(Math.ceil(ACTION_WINDOW_MS / 1000)));
       sendJson(res, 429, { ok: false, error: "rate limited" });
       return;

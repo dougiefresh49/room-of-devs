@@ -145,7 +145,7 @@ export function validateT3Origin(raw: unknown): string | null {
   }
 }
 
-function readT3Origin(): string | null {
+export function readT3Origin(): string | null {
   try {
     const runtime = JSON.parse(readFileSync(T3_RUNTIME_PATH, "utf-8")) as { origin?: unknown };
     return validateT3Origin(runtime.origin);
