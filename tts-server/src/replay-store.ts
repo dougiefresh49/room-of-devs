@@ -14,6 +14,7 @@ import { TTS_DIR, STATE_DIR } from "./config.js";
 import { log } from "./logger.js";
 import { residualTempo } from "./tts-speed.js";
 import { archiveReplay } from "./replay-archive.js";
+import { loadSettledSessions } from "./t3-settled.js";
 import { join } from "path";
 import type { AlignmentTuples } from "./protocol/index.js";
 import type { PlaybackContext } from "./now-playing.js";
@@ -46,13 +47,43 @@ export interface ReplayMeta {
   kind?: "ack" | "update" | "live";
 }
 
+/**
+ * The newest spoken update of each session in t3_settled.json (#152): the
+ * clip the mobile Settled tab's "Replay last" plays, so it must match
+ * newestForSettled in packages/mobile/src/App.tsx (by sessionId, never ack
+ * or live). `files` is sorted oldest first.
+ */
+function settledKeepers(files: string[]): Set<string> {
+  const settled = new Set(Object.keys(loadSettledSessions()));
+  const keep = new Set<string>();
+  const found = new Set<string>();
+  for (let i = files.length - 1; i >= 0 && found.size < settled.size; i--) {
+    let meta: Partial<ReplayMeta>;
+    try {
+      meta = JSON.parse(readFileSync(join(REPLAY_DIR, files[i].replace(".mp3", ".json")), "utf-8"));
+    } catch {
+      continue; // no sidecar: the replay list has no sessionId for it either
+    }
+    const sid = meta?.sessionId;
+    if (typeof sid !== "string" || !settled.has(sid) || found.has(sid)) continue;
+    if (meta.kind === "ack" || meta.kind === "live") continue;
+    found.add(sid);
+    keep.add(files[i]);
+  }
+  return keep;
+}
+
 function pruneReplayDir(): void {
   try {
     const files = readdirSync(REPLAY_DIR)
       .filter((f) => f.endsWith(".mp3"))
       .sort();
-    while (files.length > MAX_REPLAY_FILES) {
-      const oldest = files.shift()!;
+    // The newest MAX_REPLAY_FILES stay, as always; of the older ones, a
+    // settled session's newest update stays until its record expires.
+    const excess = files.slice(0, Math.max(0, files.length - MAX_REPLAY_FILES));
+    const keep = excess.length > 0 ? settledKeepers(files) : new Set<string>();
+    for (const oldest of excess) {
+      if (keep.has(oldest)) continue;
       try {
         unlinkSync(join(REPLAY_DIR, oldest));
       } catch {}
