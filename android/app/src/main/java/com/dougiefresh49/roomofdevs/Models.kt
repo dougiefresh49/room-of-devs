@@ -89,17 +89,22 @@ class SnapshotGate {
 }
 
 /**
- * The room's base URL. No credential: the daemon admits the phone by its Tailscale login (#191),
- * so an old `?t=` in a pasted URL is dropped along with any other query or fragment.
+ * The room's base URL. A phone sends no credential: the daemon admits it by its Tailscale login
+ * (#191). A `?t=` token is kept only for a loopback room URL (the emulator over `adb reverse`,
+ * where the daemon still honors it) and dropped everywhere else, with any other query or fragment.
+ * Never stringify the token in diagnostics, media metadata, or artwork URIs.
  */
-class Connection(val base: HttpUrl) {
+class Connection(val base: HttpUrl, val token: String? = null) {
     fun url(vararg segments: String): HttpUrl = base.newBuilder().apply { segments.forEach { addPathSegment(it) } }.build()
     override fun toString() = "Room connection"
     companion object {
+        private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1")
         fun parse(text: String): Connection {
             val url = text.trim().toHttpUrlOrNull() ?: error("Paste a complete http or https room URL")
             require(url.username.isEmpty() && url.password.isEmpty()) { "URL user information is not supported" }
-            return Connection(url.newBuilder().encodedPath("/").query(null).fragment(null).build())
+            val token = url.queryParameter("t")
+                ?.takeIf { url.host in LOOPBACK_HOSTS && it.isNotBlank() && it.all { c -> c.isLetterOrDigit() || c in "_-" } }
+            return Connection(url.newBuilder().encodedPath("/").query(null).fragment(null).build(), token)
         }
     }
 }

@@ -63,21 +63,25 @@ The rolling `android-dev` prerelease is no longer updated.
    SharedPreferences with application backup disabled. The APK contains no
    owner hostname, IP, or token. HTTP is supported for the Tailscale address.
 
-### How the app authenticates
-
-It sends no credential. The daemon asks Tailscale who owns the calling tailnet
-address (`tailscale whois`) and admits it when that user is the Mac's own
-Tailscale user, so every device on the owner's login gets in and the family
-devices on the same tailnet are refused. Removing a phone from the tailnet
-revokes it. The static mobile token now counts only from the Mac itself
-(loopback), and phone browsers paired with T3 Code can still get in with T3's
-session cookie.
 5. In Android Auto settings, tap Version about ten times to enable developer
    settings. In the menu's Developer settings, turn on Unknown sources.
 6. Connect the phone to the car and select Room of Devs as the media source.
 
 Changing the setup connection stops the current player and reconnects the room.
 If the service was not running, reconnect Android Auto after setup.
+
+### How the app authenticates
+
+A phone sends no credential. The daemon asks Tailscale who owns the calling
+tailnet address (`tailscale whois`) and admits it when that user is the Mac's
+own Tailscale user, so every device on the owner's login gets in and the family
+devices on the same tailnet are refused. Removing a phone from the tailnet
+revokes it. Tagged devices and the Mac's own tailnet address are never admitted
+this way: containers and emulators on the Mac reach the room from that address.
+The static mobile token counts only on a loopback request from the Mac itself,
+so the app keeps a `?t=` token only for a loopback room URL (the emulator check
+below). Phone browsers paired with T3 Code can still get in with T3's session
+cookie.
 
 ## Test the car UI on the Mac
 
@@ -138,12 +142,14 @@ until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 3
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Connect the app to the daemon. The emulator's traffic leaves from the Mac's
-own tailnet address, which Tailscale names as the owner, so the token-free URL
-connects:
+Connect the app to the daemon. The emulator's traffic would leave from the
+Mac's own tailnet address, which the daemon refuses, so forward the room port
+over adb and use the loopback URL with the token. The URL goes through a
+variable so the token never prints:
 
 ```sh
-URL="$(~/.cursor/tts/scripts/mobile_url.sh)"
+adb reverse tcp:4785 tcp:4785
+URL="$(~/.cursor/tts/scripts/mobile_url.sh --local)"
 adb shell am start -a android.intent.action.SEND -t text/plain \
   --es android.intent.extra.TEXT "'$URL'" -n com.dougiefresh49.roomofdevs/.SetupActivity
 sleep 3
@@ -152,8 +158,9 @@ sleep 5
 ui | grep -Eo 'Connected: [0-9]+ threads'
 ```
 
-The Tailscale URL from `mobile_url.sh` routes from the emulator as is. The
-connection survives `adb install -r` of another debug build.
+The connection survives `adb install -r` of another debug build; a fresh
+emulator boot needs the `adb reverse` again. Don't screenshot the setup screen:
+it shows the token.
 
 Open the Room tab, screenshot it, list the tile titles, tap one, and screenshot
 again. The image has two displays, so `screencap` needs the main display's id:
@@ -192,7 +199,8 @@ export ANDROID_SERIAL=emulator-5554
 adb wait-for-device
 until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 3; done
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-URL="$(~/.cursor/tts/scripts/mobile_url.sh)"
+adb reverse tcp:4785 tcp:4785
+URL="$(~/.cursor/tts/scripts/mobile_url.sh --local)"
 adb shell am start -a android.intent.action.SEND -t text/plain \
   --es android.intent.extra.TEXT "'$URL'" -n com.dougiefresh49.roomofdevs/.SetupActivity
 sleep 3

@@ -68,6 +68,8 @@ if command -v ifconfig >/dev/null 2>&1; then
 fi
 if [ -z "$ip" ]; then
   echo "No Tailscale IPv4 found: the room is bound to 127.0.0.1 only; bring Tailscale up for phone access (or use --local on this Mac)" >&2
+  # A rotation that just succeeded still exits 0.
+  [ "$rotate" = 1 ] && exit 0
   exit 1
 fi
 

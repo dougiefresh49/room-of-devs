@@ -7,7 +7,11 @@ object ConnectionPrefs {
     fun load(context: Context): Connection? {
         val p = prefs(context)
         val base = p.getString("base", null) ?: return null
-        return runCatching { Connection.parse(base) }.getOrNull()
+        val saved = p.getString("token", null)
+        val connection = runCatching { Connection.parse(if (saved == null) base else "$base?t=$saved") }.getOrNull()
+        // An older build saved the static token for every room URL; keep it only where it still counts (#191).
+        if (saved != null && connection?.token == null) p.edit().remove("token").apply()
+        return connection
     }
     /** Same multiplier steps as the mobile page's speed control (prefs.ts SPEED_STEPS). */
     val SPEED_STEPS = listOf(1.0, 1.25, 1.5, 1.75, 2.0)
@@ -16,8 +20,9 @@ object ConnectionPrefs {
         prefs(context).getFloat(SPEED_KEY, 1f).toDouble().takeIf { it in SPEED_STEPS } ?: 1.0
     fun saveSpeed(context: Context, speed: Double) { prefs(context).edit().putFloat(SPEED_KEY, speed.toFloat()).apply() }
     fun save(context: Context, connection: Connection) {
-        // Drops the static token an older build saved (#191).
-        prefs(context).edit().putString("base", connection.base.toString()).remove("token").apply()
+        val edit = prefs(context).edit().putString("base", connection.base.toString())
+        connection.token?.let { edit.putString("token", it) } ?: edit.remove("token")
+        edit.apply()
     }
 }
 

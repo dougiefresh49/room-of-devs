@@ -28,6 +28,8 @@ export type TailnetOwner = { key: string } | null;
 const cache = new Map<string, { verdict: TailnetOwner; expiresAt: number }>();
 const inFlight = new Map<string, Promise<TailnetOwner>>();
 let selfUserId: string | null = null;
+/** When selfUserId was read; re-read after PASS_TTL_MS so a retag or account switch is seen. */
+let selfReadAt = 0;
 let selfPending: Promise<string | null> | null = null;
 let lastErrorLogAt = 0;
 
@@ -78,20 +80,33 @@ function parseWithIdStrings(text: string): unknown {
   }
 }
 
+function tagged(tags: unknown): boolean {
+  return Array.isArray(tags) && tags.length > 0;
+}
+
 function idString(value: unknown): string | null {
   return typeof value === "string" && /^\d+$/.test(value) && value !== "0" ? value : null;
 }
 
 async function resolveSelfUserId(): Promise<string | null> {
-  if (selfUserId) return selfUserId;
+  if (selfUserId && Date.now() - selfReadAt < PASS_TTL_MS) return selfUserId;
   if (!selfPending) {
     selfPending = runCli(["status", "--json"])
       .then((out) => {
-        const self = (parseWithIdStrings(out ?? "") as { Self?: { UserID?: unknown } } | null)
-          ?.Self;
+        const self = (
+          parseWithIdStrings(out ?? "") as { Self?: { UserID?: unknown; Tags?: unknown } } | null
+        )?.Self;
+        // A tagged Mac's UserID is the shared tagged-devices user, which every
+        // tagged node on the tailnet carries: refuse rather than admit them all.
+        if (tagged(self?.Tags)) {
+          selfUserId = null;
+          logCheckError("this Mac is a tagged device");
+          return null;
+        }
         const id = idString(self?.UserID);
         // A failure is not remembered; the next call tries again.
-        if (id) selfUserId = id;
+        selfUserId = id;
+        if (id) selfReadAt = Date.now();
         else logCheckError(out === null ? "status failed" : "status unparsable");
         return id;
       })
@@ -111,9 +126,11 @@ async function check(ip: string): Promise<TailnetOwner> {
     return null;
   }
   const who = parseWithIdStrings(out) as {
-    Node?: { ID?: unknown };
+    Node?: { ID?: unknown; Tags?: unknown };
     UserProfile?: { ID?: unknown };
   } | null;
+  // A tagged node belongs to no person, whatever user ID it reports.
+  if (tagged(who?.Node?.Tags)) return null;
   const userId = idString(who?.UserProfile?.ID);
   const nodeId = idString(who?.Node?.ID);
   if (!userId || !nodeId) {

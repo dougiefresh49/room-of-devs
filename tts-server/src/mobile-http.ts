@@ -540,7 +540,9 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   const method = req.method ?? "GET";
 
   // 1. The static token, only from this Mac itself (panel, agents' curls).
-  // 2. A tailnet peer signed in as this Mac's Tailscale user (#191).
+  // 2. A tailnet peer signed in as this Mac's Tailscale user (#191). Not the
+  //    Mac's own tailnet address: OrbStack containers and the Android emulator
+  //    on this Mac reach the room from it, and they are not the owner.
   // 3. A T3 Code browser session cookie that T3 itself vouches for (#72).
   // A token on any other request is ignored, not refused, so it falls through.
   const reqToken = isLocalRequest(req, hostname) ? extractToken(req, url) : null;
@@ -554,7 +556,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     }
   } else {
     const peerIp = tailnetIPv4(req.socket.remoteAddress);
-    const owner = peerIp ? await tailnetOwner(peerIp) : null;
+    const owner = peerIp && peerIp !== boundTailnetIp ? await tailnetOwner(peerIp) : null;
     const t3 = owner ? null : await t3BrowserAuth(req.headers.cookie);
     // The client may have gone away (an SSE reconnect) while we checked.
     if (req.destroyed || res.destroyed || res.writableEnded) return;
@@ -563,14 +565,16 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       unauthorized(res);
       return;
     }
-    // Both credentials are ambient (a network identity; a T3 cookie that
-    // reaches every port on this host), so a write must come from our origin.
-    if (method !== "GET" && method !== "HEAD" && !sameOriginOrNone(req)) {
-      sendJson(res, 403, { ok: false, error: "cross-origin" });
-      return;
-    }
     rateKey = admitted.key;
     t3ReadOnly = t3 ? !t3.canOperate : false;
+  }
+
+  // Every credential here is ambient (a network identity, T3's cookie, or the
+  // token cookie, which a page on any other 127.0.0.1 port also sends), so a
+  // write must come from our own origin. Curls and the panel send no Origin.
+  if (method !== "GET" && method !== "HEAD" && !sameOriginOrNone(req)) {
+    sendJson(res, 403, { ok: false, error: "cross-origin" });
+    return;
   }
 
   const path = url.pathname;

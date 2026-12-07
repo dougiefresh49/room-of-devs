@@ -37,7 +37,7 @@ class ProjectVoicesTest {
         assertEquals(listOf(VoiceCharacter("v-2", "Raphael")), payload.characters)
         assertEquals(ProjectVoicesPayload(), wireJson.decodeFromString<ProjectVoicesPayload>("{}"))
     }
-    @Test fun loadsWithoutCredentialAndSavesOrSurfacesRejection() = runBlocking {
+    @Test fun loadsWithLoopbackCookieAndSavesOrSurfacesRejection() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"projects":[{"name":"fleet"}],"characters":[]}"""))
             server.enqueue(MockResponse().setBody("""{"ok":true}"""))
@@ -46,7 +46,7 @@ class ProjectVoicesTest {
             assertEquals("fleet", api.projectVoices().projects.single().name)
             val get = server.takeRequest()
             assertEquals("/project-voices", get.path)
-            assertNull(get.getHeader("Cookie"))
+            assertEquals("mobile_token=testtoken", get.getHeader("Cookie"))
             api.setProjectVoice("fleet", "")
             val post = server.takeRequest()
             assertEquals("/action", post.path)
