@@ -182,7 +182,12 @@ async function openRpcSocket(origin: string, ticket: string, signal: AbortSignal
   url.protocol = "ws:";
   url.searchParams.set("orchestrationProtocol", ORCHESTRATION_PROTOCOL);
   url.searchParams.set("wsTicket", ticket);
-  const ws = new WebSocket(url);
+  let ws: WebSocket;
+  try {
+    ws = new WebSocket(url);
+  } catch {
+    throw new ReplyFailure("t3_unreachable"); // no socket, so no frame ever left
+  }
   ws.binaryType = "arraybuffer";
   const pending = new Map<string, { resolve(exit: unknown): void; reject(f: ReplyFailure): void }>();
   let rejectOpen: (f: ReplyFailure) => void = () => {};
@@ -245,11 +250,10 @@ async function openRpcSocket(origin: string, ticket: string, signal: AbortSignal
         invalidateT3BearerCache();
         throw new ReplyFailure("auth_expired");
       }
-      // A typed Fail is the server refusing the request. A defect or interrupt
-      // (or an exit we can't read) after the dispatch frame left can't be
-      // proven to have stopped the turn, so it stays ambiguous.
-      const refused = _tag === "Failure" && causes.length > 0 && causes.every((c) => c?._tag === "Fail");
-      throw new ReplyFailure("dispatch_rejected", false, dispatch && !refused);
+      // Any non-Success exit after the dispatch frame left stays ambiguous:
+      // T3 can commit the turn and still return a typed Fail from a later
+      // step, so a Fail does not prove the turn never started.
+      throw new ReplyFailure("dispatch_rejected", false, dispatch);
     },
   };
 }
@@ -368,7 +372,7 @@ async function sendAttempt(
       }
     }
     // From the moment this frame is sent the turn may start: a timeout, close
-    // or unreadable exit is AMBIGUOUS; only a received Fail exit means it did not.
+    // or any non-Success exit is AMBIGUOUS (an auth refusal aside, checked first).
     const result = await socket.call(
       "orchestration.dispatchCommand",
       {
