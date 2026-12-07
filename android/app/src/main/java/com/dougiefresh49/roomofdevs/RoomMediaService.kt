@@ -229,7 +229,7 @@ class RoomMediaService : MediaLibraryService() {
     private fun replayItem(replay: Replay, agent: Agent) = MediaItem.Builder().setMediaId("replay:${replay.file}")
         .setUri(Uri.Builder().scheme("room").authority("replay").appendPath(replay.file).build())
         .setMimeType(MimeTypes.AUDIO_MPEG)
-        .setMediaMetadata(MediaMetadata.Builder().setTitle(replay.textPreview?.takeIf { it.isNotBlank() } ?: agent.title)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(replay.trackTitle(agent.title))
             .setArtist(agent.title).setSubtitle(agent.subtitle).setArtworkUri(tiles[agent.sessionId]?.mediaMetadata?.artworkUri)
             .setIsPlayable(true).setIsBrowsable(false).build()).build()
 
@@ -264,6 +264,16 @@ class RoomMediaService : MediaLibraryService() {
                         while (selectionVersion == version && player.currentMediaItem?.mediaId != "request:${request.id}") delay(20)
                     }
                     if (selectionVersion == version) {
+                        // Same URI, so Media3 updates the item in place (no re-prepare); only the labels change,
+                        // to match replayItem: summary title, thread name as artist.
+                        val index = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == "request:${request.id}" }
+                        if (index != null) {
+                            val item = player.getMediaItemAt(index)
+                            player.replaceMediaItem(index, item.buildUpon().setMediaMetadata(
+                                item.mediaMetadata.buildUpon().setTitle(playlist.first().trackTitle(agent.title))
+                                    .setArtist(agent.title).setSubtitle(agent.subtitle).build(),
+                            ).build())
+                        }
                         player.addMediaItems(playlist.drop(1).map { replayItem(it, agent) })
                     }
                 } catch (_: Exception) { /* DataSource surfaces the terminal failure to the player. */ }

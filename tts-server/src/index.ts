@@ -272,7 +272,7 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
     const rawText = item.text.slice(0, GEMINI_INPUT_CAP);
 
     const geminiResult = await processWithGemini(rawText, config.gemini_model, characterCtx);
-    let processed = geminiResult ?? fallbackClean(rawText);
+    let processed = geminiResult?.text ?? fallbackClean(rawText);
 
     if (!processed.trim()) {
       log("server", `No speakable text after processing: ${name}`);
@@ -297,6 +297,7 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
       sessionId: sessionId,
       sessionName: item.thread_title || lookupSessionName(sessionId || "") || undefined,
       character: character?.name,
+      ...(geminiResult?.title ? { title: geminiResult.title } : {}),
       textPreview: processed.slice(0, 120),
       spokenText: processed,
       rawText: item.text.slice(0, 4000),

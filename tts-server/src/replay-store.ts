@@ -27,6 +27,8 @@ export interface ReplayMeta {
   sessionId?: string;
   sessionName?: string;
   character?: string;
+  // Short summary from the Gemini rewrite (absent on fallback-cleaned clips).
+  title?: string;
   textPreview?: string;
   spokenText?: string;
   // Pre-Gemini original text (the agent's actual words), for the summary bubble.

@@ -85,7 +85,7 @@ class PlaybackRequests(
         // the finalized file the same way, so the granted clip always streams from there.
         val file = requireNotNull(started.replayFile)
         val saved = replays(agent.sessionId)
-        val current = (saved.find { it.file == file } ?: Replay(file, agent.sessionId, started.text, playbackRate = started.playbackRate))
+        val current = (saved.find { it.file == file } ?: Replay(file, agent.sessionId, started.text, playbackRate = started.playbackRate, title = started.title))
             .copy(live = true)
         return listOf(current) + saved.filter { it.file != file }
     }

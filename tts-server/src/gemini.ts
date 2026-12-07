@@ -22,9 +22,12 @@ Rules:
 9. Punctuation: use periods and commas for natural speech rhythm. Use question marks for rhetorical questions.
 10. Keep it concise. If the original is very long, summarize the key points naturally. Aim for under 4000 characters.
 11. Start directly with the content — no "Here's what happened" or "So basically" preamble.
-12. For lists of changes/files, summarize the theme rather than reading each item: "I updated several components" not a list of every file.
+12. For lists of changes/files, summarize the theme rather than reading each item: "I updated several components" not a list of every file.`;
 
-Output ONLY the processed speech text. No explanations, no quotes, no surrounding markdown.`;
+// Appended last in both branches so nothing after it overrides the output shape.
+const OUTPUT_CONTRACT = `After the speech text, end with one final line starting with TITLE: and then a short label for a car screen: three to six words, at most 40 characters, saying what the message is about. Write it plainly, not in character: no catchphrases, no audio tags, no quotes, no trailing period. It is read, never spoken, so digits and real names are fine (PR 139, v0.1.3).
+
+Output ONLY the processed speech text, then the TITLE line. No explanations, no quotes, no surrounding markdown.`;
 
 export interface CharacterContext {
   name: string;
@@ -34,7 +37,7 @@ export interface CharacterContext {
 
 function buildSystemPrompt(character?: CharacterContext | null): string {
   if (!character) {
-    return BASE_SYSTEM_PROMPT + `\n\nRead it like a dev friend summarizing what the agent did.`;
+    return `${BASE_SYSTEM_PROMPT}\n\nRead it like a dev friend summarizing what the agent did.\n\n${OUTPUT_CONTRACT}`;
   }
 
   return (
@@ -46,8 +49,54 @@ Speech style: ${character.speechStyle}
 
 Rewrite the agent's response as if ${character.name} is the one reporting back to the developer. Use ${character.name}'s vocabulary, tone, and mannerisms naturally. Do NOT add catchphrases on every line — use them sparingly. The character should sound natural, not like a parody.
 
-Most reports stay plain. When the moment genuinely has heat (a hard-won win, a nasty bug, a frustrating blocker, a close call), let ${character.name} react with creative, colorful language, in character and in universe: the exclamations and turns of phrase ${character.name} would use in their own world. Aim it at the bug or the situation, never at the developer. One short line is plenty, and it never replaces or bends the facts.`
+Most reports stay plain. When the moment genuinely has heat (a hard-won win, a nasty bug, a frustrating blocker, a close call), let ${character.name} react with creative, colorful language, in character and in universe: the exclamations and turns of phrase ${character.name} would use in their own world. Aim it at the bug or the situation, never at the developer. One short line is plenty, and it never replaces or bends the facts.
+
+${OUTPUT_CONTRACT}`
   );
+}
+
+export interface GeminiResult {
+  text: string;
+  title?: string;
+}
+
+const TITLE_MAX = 40;
+// Case-sensitive on purpose: a speech line starting "Title:" is not the marker.
+// The leading class swallows markdown before it (`- `, `# `, `**`, `__`), the trailing ones after.
+// Lookarounds instead of \b, since \b treats `_` as a word character.
+const TITLE_MARKER_RE = /[\s>#*_`-]*(?<![A-Za-z0-9])TITLE(?![A-Za-z0-9])[*_`]*\s*:[*_`]*/g;
+
+/** Drop `[audio tags]` and collapse whitespace: the display form of spoken text. */
+export function stripAudioTags(text: string): string {
+  return text
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Tag-free, unquoted, no trailing period, at most 40 chars (clamped at a word boundary with "…"); "" when nothing is left. */
+export function sanitizeTitle(raw: string): string {
+  let title = stripAudioTags(raw).replace(/^["'“”‘’`*_\s]+|["'“”‘’`*_.\s]+$/g, "");
+  if (title.length <= TITLE_MAX) return title;
+  const cut = title.slice(0, TITLE_MAX - 1);
+  const space = cut.lastIndexOf(" ");
+  title = (space > 0 ? cut.slice(0, space) : cut).replace(/[\s,;:.\-–—]+$/, "");
+  return `${title}…`;
+}
+
+/**
+ * Split Gemini's output at the LAST `TITLE` marker: everything before it is
+ * speech, nothing after it is ever spoken, and the title is the first
+ * non-empty line after the marker.
+ */
+export function splitTitle(raw: string): GeminiResult {
+  const markers = [...raw.matchAll(TITLE_MARKER_RE)];
+  const marker = markers[markers.length - 1];
+  if (marker?.index === undefined) return { text: raw.trim() };
+  const text = raw.slice(0, marker.index).trim();
+  const rest = raw.slice(marker.index + marker[0].length).split("\n");
+  const title = sanitizeTitle(rest.find((line) => line.trim()) ?? "");
+  return title ? { text, title } : { text };
 }
 
 let client: GoogleGenAI | null = null;
@@ -64,7 +113,7 @@ export async function processWithGemini(
   text: string,
   model = "gemini-3.5-flash-lite",
   character?: CharacterContext | null,
-): Promise<string | null> {
+): Promise<GeminiResult | null> {
   const ai = getClient();
   if (!ai) {
     log("gemini", "No GEMINI_API_KEY — skipping");
@@ -92,8 +141,13 @@ export async function processWithGemini(
       return null;
     }
 
-    log("gemini", `Processed: ${text.length} chars → ${result.length} chars`);
-    return result;
+    const split = splitTitle(result);
+    if (!split.text) {
+      log("gemini", "Empty response after title line");
+      return null;
+    }
+    log("gemini", `Processed: ${text.length} chars → ${split.text.length} chars`);
+    return split;
   } catch (err: any) {
     log("gemini", `Error: ${err.message || err}`);
     return null;
