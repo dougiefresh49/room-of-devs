@@ -29,6 +29,8 @@ class RoomMediaService : MediaLibraryService() {
         private const val DISMISS = "room.dismiss"
         private const val SLOWER = "room.slower"
         private const val NEXT = "room.next_hand"
+        /** How far before its duration the playhead still counts as at an item's end (measured: 4-10 ms past it). */
+        private const val END_SLACK_MS = 200L
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var player: ExoPlayer
@@ -43,6 +45,8 @@ class RoomMediaService : MediaLibraryService() {
     private var selectedThread: String? = null
     private var completedFile: String? = null
     private var selectedFile: String? = null
+    /** Each tap's resolved file by "request:<id>", so a late end ack survives a newer tap (#143). */
+    private val requestFiles = mutableMapOf<String, String>()
     /** Per-clip daemon tempo by replay file; only caps a live tail (the speed setting is what the car plays). */
     private val clipRates = java.util.concurrent.ConcurrentHashMap<String, Double>()
     private var slower = false
@@ -112,9 +116,20 @@ class RoomMediaService : MediaLibraryService() {
             }).build()
         player.addListener(EndOfItemMessages(player, ::itemEnded))
         player.addListener(object : Player.Listener {
-            override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) { pausedAtEnd = null }
-            // A Pause sent while already paused keeps the end mark.
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { if (playWhenReady) pausedAtEnd = null }
+            // These end callbacks are the second ack route beside the message: they still fire when a
+            // live tail's duration arrives behind the playhead, where the message never does.
+            override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+                pausedAtEnd = null
+                if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) ackFinished(old.mediaItem?.mediaId)
+            }
+            // Every item but the last pauses here instead of advancing; the last also reaches STATE_ENDED.
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) player.currentMediaItem?.mediaId?.let(::itemEnded)
+                else if (playWhenReady) pausedAtEnd = null // a Pause sent while already paused keeps it
+            }
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) ackFinished(player.currentMediaItem?.mediaId)
+            }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { pausedAtEnd = null; applySpeed() }
         })
         ConnectionPrefs.prefs(this).registerOnSharedPreferenceChangeListener(speedListener)
@@ -123,7 +138,7 @@ class RoomMediaService : MediaLibraryService() {
     private fun configure() {
         selectionVersion++
         feedJob?.cancel(); feed?.stop(); requests?.close()
-        player.stop(); player.clearMediaItems(); selection = null; selectedThread = null
+        player.stop(); player.clearMediaItems(); selection = null; selectedThread = null; requestFiles.clear()
         tiles.clear(); api = null; feed = null; requests = null; artwork = null
         val connection = ConnectionPrefs.load(this) ?: return
         val nextApi = RoomApi(connection)
@@ -248,6 +263,7 @@ class RoomMediaService : MediaLibraryService() {
                     playlist.forEach { r -> r.playbackRate?.takeIf { it > 0 }?.let { clipRates[r.file] = it } }
                     if (selectionVersion == version) {
                         selectedFile = playlist.first().file; selectedLive = playlist.first().live; applySpeed()
+                        requestFiles["request:${request.id}"] = playlist.first().file
                     }
                     // Wait until MediaSession has installed this tap's placeholder item.
                     withTimeout(5_000) {
@@ -285,16 +301,18 @@ class RoomMediaService : MediaLibraryService() {
         player.setPlaybackSpeed(carPlaybackRate(ConnectionPrefs.speed(this), clip, live, slower))
     }
     /**
-     * A playlist entry reached its end (#143). The ID rides on the message, so a Pause or Queue pick
-     * racing the end can't drop the ack; the end mark goes only on the entry that is still current.
+     * A playlist entry reached its end (#143), from its end message or the end-pause callback. The
+     * mark goes on only while that entry is current and the playhead sits at its end, so a racing
+     * Queue pick (item 1 at 0) or a seek back (mid-clip) is never marked by a late writer.
      */
     private fun itemEnded(id: String) {
-        if (player.currentMediaItem?.mediaId == id) pausedAtEnd = id
+        val duration = player.duration
+        if (id == player.currentMediaItem?.mediaId && duration != C.TIME_UNSET &&
+            player.currentPosition >= duration - END_SLACK_MS) pausedAtEnd = id
         ackFinished(id)
     }
-    private fun ackFinished(id: String) {
-        val file = if (id.startsWith("replay:")) id.removePrefix("replay:")
-        else if (id == "request:${selection?.id}") selectedFile ?: return else return
+    private fun ackFinished(id: String?) {
+        val file = if (id?.startsWith("replay:") == true) id.removePrefix("replay:") else requestFiles[id] ?: return
         val np = feed?.snapshots?.value?.nowPlaying
         if (np?.output == "phone" && np.endedAt == null && np.replayFile == file && completedFile != file) {
             completedFile = file
@@ -396,8 +414,9 @@ class RoomMediaService : MediaLibraryService() {
 
 /**
  * One PlayerMessage per playlist entry at its end of source, delivered on the app looper with the
- * entry's media ID. Armed on timeline change, once per window uid, so it covers the request: item
- * MediaSession installs and every replay select() appends; kept after delivery so a replay re-fires.
+ * entry's media ID: the race-proof end route; the service's end callbacks are the second route.
+ * Armed on timeline change, once per window uid, so it covers the request: item MediaSession
+ * installs and every replay select() appends; kept after delivery so a replay re-fires.
  */
 @UnstableApi
 internal class EndOfItemMessages(private val player: ExoPlayer, private val onEnd: (String) -> Unit) : Player.Listener {

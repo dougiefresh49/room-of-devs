@@ -73,8 +73,9 @@ final file, instead of using the phone SPA's progressive `/live-audio/` path.
 The service sends `{"type":"phone_done","file":"..."}` once the matching
 phone clip finishes. Every clip pauses at its own end (`pauseAtEndOfMediaItems`),
 so finishing the picked message ends playback; the service acks from a player
-message placed at each clip's end that carries the clip's own ID, so a Pause or
-Queue pick in the clip's last instant can't drop it, never twice for one file.
+message at each clip's end that carries the clip's own ID (so a Pause or Queue
+pick in the clip's last instant can't drop it) and from the end pause or
+`STATE_ENDED` as a fallback, never twice for one file.
 
 Idle or working tiles without pending updates use `GET /replay-list`, filtered
 by session ID and ordered newest first. No grant is sent. The selected clip
