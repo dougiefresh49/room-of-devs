@@ -21,6 +21,7 @@ import {
   loadEnv,
   lookupSessionName,
   loadMutedSessions,
+  isNestedSession,
 } from "./config.js";
 import { isProcessing } from "./playback-locks.js";
 import { setSessionState } from "./state.js";
@@ -217,6 +218,13 @@ if (!SESSION_ID_RE.test(rawSessionId)) {
   process.exit(0);
 }
 const sessionId = rawSessionId;
+
+// A child CLI run from inside another session is that session's tooling,
+// never spoken and never a card (#167).
+if (isNestedSession(sessionId)) {
+  log("ingest", `Session ${sessionId.slice(0, 12)} is nested in another session, skipping`);
+  process.exit(0);
+}
 
 if (!transcriptPath || !existsSync(transcriptPath)) {
   log("ingest", `No transcript: ${transcriptPath}`);

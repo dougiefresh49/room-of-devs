@@ -2,6 +2,7 @@ import { readFileSync, existsSync, readdirSync, statSync, writeFileSync, renameS
 import { join, dirname } from "path";
 import { homedir } from "os";
 import { fileURLToPath } from "url";
+import { spawnSync } from "child_process";
 import * as v from "valibot";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -363,7 +364,11 @@ export function loadNicknames(): Record<string, string> {
 
 export interface SessionInfo {
   sessionId: string;
+  /** The Claude process, from the registry file (its filename when the field is missing). */
+  pid: number;
   name: string;
+  /** "derived" when Claude made the name up from the cwd folder (`<folder>-<hex>`); never a card title. */
+  nameSource: string;
   cwd: string;
   status: string;
   /** Harness entrypoint from the registry file: "cli" for terminals; "sdk-*" or "t3-code" for app-embedded (T3 Code) sessions. */
@@ -388,7 +393,9 @@ export function getActiveSessions(): SessionInfo[] {
         if (data.sessionId) {
           sessions.push({
             sessionId: data.sessionId,
+            pid: Number(data.pid) || parseInt(f, 10) || 0,
             name: data.name || data.sessionId.slice(0, 12),
+            nameSource: data.nameSource || "",
             cwd: data.cwd || "",
             status: data.status || "",
             entrypoint: data.entrypoint || "",
@@ -402,6 +409,37 @@ export function getActiveSessions(): SessionInfo[] {
   } catch {
     return [];
   }
+}
+
+/**
+ * True when the session's Claude process was started from inside another live
+ * Claude session (a `claude -p` run from a thread's Bash tool, a script it
+ * launched): some ancestor process is another registered session. Those
+ * children inherit the parent's CLAUDE_CODE_ENTRYPOINT, so the registry can't
+ * tell them from a T3 thread, but they are the parent's tooling, not a
+ * session the owner works with (#167). T3 threads are children of the T3
+ * app and tmux team sessions of the tmux server, so neither matches.
+ * Unknown (no registry entry, ps failed) is false.
+ */
+export function isNestedSession(sessionId: string): boolean {
+  const sessions = getActiveSessions();
+  const self = sessions.find((s) => s.sessionId === sessionId);
+  if (!self?.pid) return false;
+  const sessionPids = new Set(sessions.filter((s) => s !== self).map((s) => s.pid));
+  if (sessionPids.size === 0) return false;
+  const r = spawnSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf-8", timeout: 2000 });
+  if (r.status !== 0 || !r.stdout) return false;
+  const parentOf = new Map<number, number>();
+  for (const line of r.stdout.split("\n")) {
+    const [pid, ppid] = line.trim().split(/\s+/).map(Number);
+    if (pid && ppid !== undefined) parentOf.set(pid, ppid);
+  }
+  let pid = parentOf.get(self.pid);
+  for (let depth = 0; pid && pid > 1 && depth < 64; depth++) {
+    if (sessionPids.has(pid)) return true;
+    pid = parentOf.get(pid);
+  }
+  return false;
 }
 
 export function lookupSessionName(sessionId: string): string | null {

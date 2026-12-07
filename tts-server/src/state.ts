@@ -16,8 +16,11 @@ import {
   PLAYED_DIR,
   SESSION_VOICES_PATH,
   getActiveSessions,
+  isNestedSession,
   isSdkEntrypoint,
+  type SessionInfo,
 } from "./config.js";
+import { projectNameForDir } from "./session-voice.js";
 import { isProcessing } from "./playback-locks.js";
 import { log } from "./logger.js";
 import { updateJsonFile } from "./json-file-lock.js";
@@ -131,6 +134,17 @@ function deriveState(sessionId: string, excludeFile?: string): SessionState {
   return "idle";
 }
 
+// The registry's name, unless Claude derived it from the cwd folder
+// ("<worktree-folder>-<hex>"): a raw folder name is never a card title (#167).
+function registryCardName(info: SessionInfo | undefined): string | undefined {
+  return info && info.nameSource !== "derived" ? info.name : undefined;
+}
+
+// A card with no real name yet reads as its project, not its folder or id.
+function fallbackCardName(sessionId: string, info: SessionInfo | undefined): string {
+  return (info?.cwd && projectNameForDir(info.cwd)) || sessionId.slice(0, 12);
+}
+
 // Atomic write (tmp + rename) so readers never see partial JSON.
 // raisedAt: set on entering hand_raised (kept if already raised → FIFO by
 // oldest wait), carried through speaking (so the post-speak recompute keeps the
@@ -144,13 +158,19 @@ export function setSessionState(
   try {
     mkdirSync(STATE_DIR, { recursive: true });
     const existing = readState(sessionId);
+    // A child CLI run from inside another session never gets a card (#167).
+    if (!existing && isNestedSession(sessionId)) {
+      log("state", `No card for nested session ${sessionId.slice(0, 12)}`);
+      return;
+    }
     const now = new Date().toISOString();
     let raisedAt: string | null = null;
     if (state === "hand_raised") raisedAt = existing?.raisedAt ?? now;
     else if (state === "speaking") raisedAt = existing?.raisedAt ?? null;
 
     const info = getActiveSessions().find((s) => s.sessionId === sessionId);
-    const name = opts?.name ?? info?.name ?? existing?.name ?? sessionId.slice(0, 12);
+    const name =
+      opts?.name ?? registryCardName(info) ?? existing?.name ?? fallbackCardName(sessionId, info);
     // Sticky: the registry file vanishes on teardown, so carry the flag forward.
     const sdk = opts?.sdk === true || existing?.sdk === true || isSdkEntrypoint(info?.entrypoint);
 
@@ -325,8 +345,10 @@ export function seedStateOnStartup(): void {
       let state: SessionState = "idle";
       if (sessionHasQueuedItems(s.sessionId.slice(0, 12))) state = "hand_raised";
       else if (s.status === "busy") state = "working";
-      setSessionState(s.sessionId, state, { name: s.name });
-      log("state", `Seeded ${s.name} (${s.sessionId.slice(0, 12)}) → ${state}`);
+      setSessionState(s.sessionId, state);
+      if (existsSync(statePath(s.sessionId))) {
+        log("state", `Seeded ${s.sessionId.slice(0, 12)} → ${state}`);
+      }
     }
   } catch (err: any) {
     log("state", `seedStateOnStartup failed: ${err.message}`);
