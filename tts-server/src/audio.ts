@@ -175,6 +175,8 @@ export function startPlayReplay(file: string, offsetSec = 0): boolean {
     child = player;
     player.on("error", (err) => {
       log("audio", `play_replay ffplay error: ${err.message}`);
+      // A spawned player whose signal failed is still alive: close settles.
+      if (player.pid !== undefined) return;
       settle();
     });
     player.on("close", () => settle());

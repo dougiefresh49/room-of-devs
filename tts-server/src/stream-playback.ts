@@ -248,6 +248,9 @@ export function playStreamBuffer(
       let playerClosed = false;
       let replaySaved = false;
       let drainDeadline: number | null = null;
+      // Set before we kill the player ourselves, so a close after EOF still
+      // reports the stop instead of success (no victory line).
+      let forcedCode: number | null = null;
       // Holder object: the resolver is assigned inside the close callback, which
       // TS flow analysis can't see — a plain let narrows to never at the call.
       const drain: { done: (() => void) | null } = { done: null };
@@ -285,6 +288,12 @@ export function playStreamBuffer(
       // of wedging drainQueue. stdin "error" swallows EPIPE when playback is
       // killed mid-stream, which would otherwise crash the watcher.
       child.on("error", (err) => {
+        // A spawned player (pid set) whose signal failed is still alive:
+        // close settles it, or the lock is freed under it (#157).
+        if (child.pid !== undefined) {
+          log("audio", `ffplay error: ${err.message}`);
+          return;
+        }
         log("audio", `ffplay spawn error: ${err.message}`);
         playerClosed = true;
         settle(1);
@@ -296,7 +305,7 @@ export function playStreamBuffer(
         if (streamDone) {
           // Normal path: stream already finished (and usually already saved).
           saveAndStampReplay();
-          settle(code ?? 0);
+          settle(forcedCode ?? code ?? 0);
           return;
         }
         // Early stop (stop button / handoff): settle now — the caller's finally
@@ -321,6 +330,7 @@ export function playStreamBuffer(
         writeFileSync(AUDIO_REF, "streaming");
       } catch (err: any) {
         log("audio", `Playback bookkeeping failed, stopping player: ${err?.message ?? err}`);
+        forcedCode = 130;
         child.kill("SIGTERM");
       }
 
@@ -354,6 +364,7 @@ export function playStreamBuffer(
         log("audio", `Stream pipe error: ${err?.message ?? err}`);
         streamDone = true;
         if (!playerClosed) {
+          forcedCode = 1;
           child.kill("SIGTERM");
         } else {
           // Drain blew up after early stop — still persist what we buffered.
