@@ -47,7 +47,10 @@ if (sessionId && loadMutedSessions().includes(sessionId)) {
 // no card, no ack, no question read (#167).
 const hookAction = action === "prompt-submitted" || action === "ask-user";
 if (sessionId && hookAction && isNestedSession(sessionId)) {
-  log("signal", `Session ${sessionId.slice(0, 12)} is nested in another session, skipping ${action}`);
+  log(
+    "signal",
+    `Session ${sessionId.slice(0, 12)} is nested in another session, skipping ${action}`,
+  );
   process.exit(0);
 }
 
