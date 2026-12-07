@@ -129,12 +129,17 @@ export function clearLiveSession(sessionId: string): void {
 
 /**
  * Reply-from-phone marker. Default 30s TTL (team tmux inject, where the
- * UserPromptSubmit fires within ~1s). A T3 dispatch may cold-start a session
- * before UPS fires, so its caller passes a longer `freshMs`. Returns false if
- * the marker could not be written — the sdk reply path treats that as fatal
- * (dispatching without a marker would bill a dynamic voice response).
+ * UserPromptSubmit fires within ~1s). A T3 dispatch can sit queued behind an
+ * active run, or a stopped thread, for any length of time, so its caller
+ * passes "never": the marker lasts until that session's next UPS consumes it
+ * or a newer phone reply overwrites it (#182). Returns false if the marker
+ * could not be written; the sdk reply path treats that as fatal (dispatching
+ * without a marker would bill a dynamic voice response).
  */
-export function markPendingPhoneAck(sessionId: string, freshMs = PHONE_ACK_FRESH_MS): boolean {
+export function markPendingPhoneAck(
+  sessionId: string,
+  freshMs: number | "never" = PHONE_ACK_FRESH_MS,
+): boolean {
   try {
     atomicWrite(PENDING_PHONE_ACK_PATH, {
       sessionId,
@@ -162,16 +167,17 @@ export function consumePendingPhoneAck(sessionId: string): boolean {
     const raw = JSON.parse(readFileSync(PENDING_PHONE_ACK_PATH, "utf-8")) as {
       sessionId?: string;
       at?: string;
-      freshMs?: number;
+      freshMs?: unknown;
     };
     if (raw?.sessionId !== sessionId) return false;
-    const age = Date.now() - Date.parse(raw.at ?? "");
-    // Consume regardless of freshness — a stale marker must not linger and
+    // Consume regardless of freshness: a stale marker must not linger and
     // claim some future unrelated prompt. The marker carries its own freshness
-    // window (T3 dispatches use a longer one to cover session cold-start).
+    // window; a T3 reply's never expires (#182).
+    atomicWrite(PENDING_PHONE_ACK_PATH, {});
+    if (raw.freshMs === "never") return true;
+    const age = Date.now() - Date.parse(raw.at ?? "");
     const freshMs =
       typeof raw.freshMs === "number" && raw.freshMs > 0 ? raw.freshMs : PHONE_ACK_FRESH_MS;
-    atomicWrite(PENDING_PHONE_ACK_PATH, {});
     return Number.isFinite(age) && age >= 0 && age < freshMs;
   } catch {
     return false;
