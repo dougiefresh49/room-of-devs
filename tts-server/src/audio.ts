@@ -162,8 +162,10 @@ export function startPlayReplay(file: string, offsetSec = 0): boolean {
 
   // Everything between acquire and the close handler runs under this try: a
   // throw here used to hold the lock until a daemon restart (#157).
+  let published = false;
   try {
     beginSessionPlayback(ctx, meta, startedAt, residual);
+    published = true;
     // Surface the file on now-playing so phone handoff can resume the same track.
     if (ctx !== "meta" && ctx.sessionId) {
       stampReplayFileCas(ctx.sessionId, startedAt, file);
@@ -181,8 +183,17 @@ export function startPlayReplay(file: string, offsetSec = 0): boolean {
     stopHealer = startSuspendHealer(player);
   } catch (err: any) {
     log("audio", `play_replay setup failed: ${err?.message ?? err}`);
-    child?.kill("SIGTERM");
-    settle();
+    if (child) {
+      // The close handler settles: releasing here would free the lock while
+      // the player is still alive.
+      child.kill("SIGTERM");
+      return false;
+    }
+    // Nothing spawned. Clear now-playing only if this replay wrote it, so an
+    // older phone grant's frame survives.
+    if (published) clearNowPlaying();
+    endSessionPlayback(ctx);
+    releaseLock(lock);
     return false;
   }
   return true;

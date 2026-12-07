@@ -237,7 +237,6 @@ export function playStreamBuffer(
       const child = spawn("ffplay", ffplayArgs, {
         stdio: ["pipe", "ignore", "ignore"],
       });
-      spawned = child;
       playerRef.current = child;
 
       const replayChunks: Uint8Array[] = [];
@@ -311,13 +310,21 @@ export function playStreamBuffer(
         });
         settle(130);
       });
+      // From here on only the close (or error) handler settles (#157).
+      spawned = child;
 
+      // A failed bookkeeping write stops the Mac player but keeps the paid
+      // stream: the early-stop drain below still saves the replay (#157).
       try {
-        // Inside the try, after the handlers: a throw here kills the player and
-        // ends in settle, whose cleanup() removes these files (#157).
         writePidFiles(child.pid);
         writeFileSync(PLAYBACK_FILE_REF, queueFile);
         writeFileSync(AUDIO_REF, "streaming");
+      } catch (err: any) {
+        log("audio", `Playback bookkeeping failed, stopping player: ${err?.message ?? err}`);
+        child.kill("SIGTERM");
+      }
+
+      try {
         for await (const chunk of audioStream) {
           replayChunks.push(chunk);
           if (!playerClosed && child.stdin && !child.stdin.destroyed) {
@@ -344,7 +351,7 @@ export function playStreamBuffer(
           saveAndStampReplay();
         }
       } catch (err: any) {
-        log("audio", `Stream pipe error: ${err.message}`);
+        log("audio", `Stream pipe error: ${err?.message ?? err}`);
         streamDone = true;
         if (!playerClosed) {
           child.kill("SIGTERM");
@@ -358,9 +365,12 @@ export function playStreamBuffer(
     })().catch((err: any) => {
       log("audio", `playStreamBuffer failed: ${err?.message ?? err}`);
       if (spawned) {
-        // Mac sink: the close handler settles (cleanup, session end).
+        // Mac sink: the close handler settles and resolves. Resolving here
+        // would let the caller free the lock under a live player.
         if (spawned.exitCode === null && spawned.signalCode === null) spawned.kill("SIGTERM");
-      } else if (sink === "none") {
+        return;
+      }
+      if (sink === "none") {
         // Phone sink: end this grant's frame, as its own error paths do.
         try {
           if (activePhoneGrantId() === grantId) clearNowPlaying();
