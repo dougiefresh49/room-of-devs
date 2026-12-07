@@ -17,26 +17,28 @@ const T3_USERDATA = join(homedir(), ".t3", "userdata");
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Both shapes expose s(sid, thread_id) and t(thread_id, project_id, title,
-// settled, archived_at, deleted_at, updated_at, current_sid) to the queries
-// below. current_sid is the Claude session of the thread's active provider
-// thread (v2 only; NULL when unknown).
+// settled, archived_at, deleted_at, updated_at, current_sid, relation) to the
+// queries below. current_sid is the Claude session of the thread's active
+// provider thread, relation its lineage relationshipToParent ("subagent" for a
+// thread started by another thread); both v2 only, NULL when unknown.
 const V2_CTE = `WITH s(sid, thread_id) AS (
   SELECT json_extract(payload_json,'$.nativeThreadRef.nativeId'), thread_id
   FROM orchestration_v2_projection_provider_threads WHERE thread_id IS NOT NULL
   UNION
   SELECT json_extract(resume_cursor_json,'$.resume'), thread_id FROM provider_session_runtime
-), t(thread_id, project_id, title, settled, archived_at, deleted_at, updated_at, current_sid) AS (
+), t(thread_id, project_id, title, settled, archived_at, deleted_at, updated_at, current_sid, relation) AS (
   SELECT th.thread_id, th.project_id, th.title, json_extract(th.payload_json,'$.settledOverride'),
     th.archived_at, th.deleted_at, th.updated_at,
     (SELECT json_extract(p.payload_json,'$.nativeThreadRef.nativeId')
      FROM orchestration_v2_projection_provider_threads p
-     WHERE p.provider_thread_id = th.active_provider_thread_id)
+     WHERE p.provider_thread_id = th.active_provider_thread_id),
+    json_extract(th.payload_json,'$.lineage.relationshipToParent')
   FROM orchestration_v2_projection_threads th
 )`;
 const V1_CTE = `WITH s(sid, thread_id) AS (
   SELECT json_extract(resume_cursor_json,'$.resume'), thread_id FROM provider_session_runtime
-), t(thread_id, project_id, title, settled, archived_at, deleted_at, updated_at, current_sid) AS (
-  SELECT thread_id, project_id, title, settled_override, archived_at, deleted_at, updated_at, NULL
+), t(thread_id, project_id, title, settled, archived_at, deleted_at, updated_at, current_sid, relation) AS (
+  SELECT thread_id, project_id, title, settled_override, archived_at, deleted_at, updated_at, NULL, NULL
   FROM projection_threads
 )`;
 
@@ -172,6 +174,8 @@ export interface T3ThreadLabel {
   project: string;
   /** The T3 project's workspace root (repo checkout), when T3 recorded one. */
   root?: string | null;
+  /** True for a thread another thread started as its subagent (#167). */
+  subagent?: boolean;
 }
 
 const LABEL_TTL_MS = 15_000;
@@ -208,7 +212,8 @@ export function t3ThreadLabels(sessionIds: string[]): Map<string, T3ThreadLabel>
     const inList = ids.map((s) => `'${s}'`).join(",");
     const sql = `${store.cte}
 SELECT s.sid,
-  json_object('title', t.title, 'project', p.title, 'root', p.workspace_root)
+  json_object('title', t.title, 'project', p.title, 'root', p.workspace_root,
+    'subagent', json(CASE WHEN t.relation = 'subagent' THEN 'true' ELSE 'false' END))
 FROM s
 JOIN t ON t.thread_id = s.thread_id
 JOIN projection_projects p ON p.project_id = t.project_id

@@ -3,6 +3,7 @@ import { join, dirname } from "path";
 import { homedir } from "os";
 import { fileURLToPath } from "url";
 import { spawnSync } from "child_process";
+import { t3ThreadLabels } from "./t3-thread-state.js";
 import * as v from "valibot";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -373,6 +374,8 @@ export interface SessionInfo {
   status: string;
   /** Harness entrypoint from the registry file: "cli" for terminals; "sdk-*" or "t3-code" for app-embedded (T3 Code) sessions. */
   entrypoint: string;
+  /** The process start time Claude recorded (`ps lstart` in UTC), "" on older registries. */
+  procStart: string;
 }
 
 /** App-embedded (T3 Code) session: older harnesses report "sdk-*", newer ones "t3-code". */
@@ -399,6 +402,7 @@ export function getActiveSessions(): SessionInfo[] {
             cwd: data.cwd || "",
             status: data.status || "",
             entrypoint: data.entrypoint || "",
+            procStart: typeof data.procStart === "string" ? data.procStart : "",
           });
         }
       } catch {
@@ -412,41 +416,57 @@ export function getActiveSessions(): SessionInfo[] {
 }
 
 /**
- * True when the session's Claude process was started from inside another live
- * Claude session (a `claude -p` run from a thread's Bash tool, a script it
- * launched): some ancestor process is another registered session. Those
- * children inherit the parent's CLAUDE_CODE_ENTRYPOINT, so the registry can't
- * tell them from a T3 thread, but they are the parent's tooling, not a
- * session the owner works with (#167). T3 threads are children of the T3
- * app and tmux team sessions of the tmux server, so neither matches.
- * Unknown (no registry entry, ps failed) is false.
+ * True when the session is part of another session's work rather than a
+ * session the owner works with, so it gets no card and no speech (#167):
+ * - a Claude process started from inside another live session (a `claude -p`
+ *   run from a thread's Bash tool, a script it launched). It inherits the
+ *   parent's CLAUDE_CODE_ENTRYPOINT, so the registry can't tell it from a T3
+ *   thread, but some ancestor process is another registered session. T3
+ *   threads are children of the T3 app and tmux team sessions of the tmux
+ *   server, so neither matches;
+ * - a T3 thread that another thread started as its subagent.
+ * Unknown (no registry entry, ps or sqlite failed) is false.
  */
 export function isNestedSession(sessionId: string): boolean {
+  return (
+    hasSessionAncestor(sessionId) || t3ThreadLabels([sessionId]).get(sessionId)?.subagent === true
+  );
+}
+
+function hasSessionAncestor(sessionId: string): boolean {
   const sessions = getActiveSessions();
   const self = sessions.find((s) => s.sessionId === sessionId);
   if (!self?.pid) return false;
-  const sessionPids = new Set(sessions.filter((s) => s !== self).map((s) => s.pid));
-  if (sessionPids.size === 0) return false;
-  const r = spawnSync("ps", ["-axo", "pid=,ppid=,comm="], { encoding: "utf-8", timeout: 2000 });
+  const others = new Map(sessions.filter((s) => s !== self).map((s) => [s.pid, s]));
+  if (others.size === 0) return false;
+  // lstart in UTC is the format Claude records as the registry's procStart.
+  const r = spawnSync("ps", ["-axo", "pid=,ppid=,lstart="], {
+    encoding: "utf-8",
+    timeout: 2000,
+    env: { ...process.env, TZ: "UTC" },
+  });
   if (r.status !== 0 || !r.stdout) return false;
-  const procs = new Map<number, { ppid: number; comm: string }>();
+  const procs = new Map<number, { ppid: number; started: string }>();
   for (const line of r.stdout.split("\n")) {
     const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
-    if (m) procs.set(Number(m[1]), { ppid: Number(m[2]), comm: m[3]!.trim() });
+    if (m) procs.set(Number(m[1]), { ppid: Number(m[2]), started: squash(m[3]!) });
   }
   // A registry file outlives a crashed session, and its pid can be reused by
-  // the T3 app or a tmux server: an ancestor counts only while it is still
-  // the same program as this session's own process.
-  const selfComm = procs.get(self.pid)?.comm;
-  if (!selfComm) return false;
+  // the T3 app or a tmux server: an ancestor counts only while it is the
+  // process its registry file recorded.
   let pid = procs.get(self.pid)?.ppid;
   for (let depth = 0; pid && pid > 1 && depth < 64; depth++) {
     const proc = procs.get(pid);
     if (!proc) return false;
-    if (sessionPids.has(pid) && proc.comm === selfComm) return true;
+    const entry = others.get(pid);
+    if (entry && (!entry.procStart || squash(entry.procStart) === proc.started)) return true;
     pid = proc.ppid;
   }
   return false;
+}
+
+function squash(s: string): string {
+  return s.trim().replace(/\s+/g, " ");
 }
 
 export function lookupSessionName(sessionId: string): string | null {

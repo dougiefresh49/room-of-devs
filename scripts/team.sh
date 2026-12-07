@@ -270,9 +270,14 @@ fi
 # Seed the room card now — the session's first hook is otherwise the only
 # thing that creates a state file, so a freshly spawned agent is invisible
 # in the panel ("launching…" then nothing) until someone talks to it.
+# The card reads as the project: a worktree's folder name (t3-<hash>) is
+# never a card title (#167), so name the repo the checkout belongs to.
 STATE_DIR="$TTS_DIR/state"
 mkdir -p "$STATE_DIR"
-python3 - "$STATE_DIR/$SESSION_ID.json" "$SESSION_ID" "$(basename "$PROJECT_DIR")" <<'PY'
+GIT_COMMON=$(git -C "$PROJECT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+CARD_NAME=$(basename "$PROJECT_DIR")
+[ -n "$GIT_COMMON" ] && CARD_NAME=$(basename "$(dirname "$GIT_COMMON")")
+python3 - "$STATE_DIR/$SESSION_ID.json" "$SESSION_ID" "$CARD_NAME" <<'PY'
 import json, sys, datetime, os
 path, sid, name = sys.argv[1:4]
 if not os.path.exists(path):
@@ -284,7 +289,7 @@ if not os.path.exists(path):
                        .isoformat().replace("+00:00", "Z")}, f)
     os.replace(tmp, path)
 PY
-log "Seeded room card for $SESSION_ID ($(basename "$PROJECT_DIR"))"
+log "Seeded room card for $SESSION_ID ($CARD_NAME)"
 
 echo "$TMUX_NAME"
 echo "$SESSION_ID"

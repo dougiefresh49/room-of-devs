@@ -319,6 +319,9 @@ export function buildSnapshot(): AgentView[] {
       projects,
     );
     for (const { sessionId, state } of room) {
+      // A T3 subagent thread is its parent's work, not a card (#167). Its
+      // session can reach T3's store after its first hook made a card.
+      if (projects.get(sessionId)?.subagent) continue;
       const shortSession = sessionId.slice(0, 12);
       const voiceId = voices.get(sessionId)?.voiceId;
       const character = voiceId ? getCharacter(voiceId) : null;
