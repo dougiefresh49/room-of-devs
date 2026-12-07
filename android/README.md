@@ -9,7 +9,8 @@ There is no reply or automatic new-update playback in this version.
 ## Build
 
 Use JDK 17 and Android SDK 35 (build tools 35.0.0). Dependencies are pinned to
-Media3 1.6.1, compatible with the installed SDK 35. No emulator or DHU is needed.
+Media3 1.6.1, compatible with the installed SDK 35. The build needs no emulator;
+to look at the car screen on the Mac, see "Test the car UI on the Mac" below.
 
 ```sh
 export JAVA_HOME="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
@@ -64,6 +65,145 @@ The rolling `android-dev` prerelease is no longer updated.
 
 Changing the setup connection stops the current player and reconnects the room.
 If the service was not running, reconnect Android Auto after setup.
+
+## Test the car UI on the Mac
+
+An agent can open the Room tab, tap a tile, and screenshot the car screen with
+no phone and no sign-in through the Android Automotive OS (AAOS) emulator. Its
+media center browses `RoomMediaService` directly, so it shows the same browse
+tree Android Auto gets. It is not Android Auto projection: spacing, grid hints
+and the colored status words can render differently in the car. The DHU route
+further down shows real Android Auto but needs the owner once (a Google
+sign-in).
+
+Tap project tiles only, never a thread row. Tiles are browse only and free. A
+row reads Done whether its tap replays a saved clip (free) or grants a waiting
+update (`hand_raised`, which bills Gemini and ElevenLabs), so the screen can't
+tell you which one a tap would do.
+
+Every command below runs from `android/`, with this environment:
+
+```sh
+export JAVA_HOME="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+ui() { adb shell 'uiautomator dump /sdcard/ui.xml >/dev/null && cat /sdcard/ui.xml'; }
+tap_text() {  # tap the center of the first on-screen node whose text is exactly $1
+  ui | grep -Eo "text=\"$1\"[^>]*bounds=\"[^\"]*\"" | head -1 | grep -Eo '[0-9]+' | tail -4 \
+    | paste -sd' ' - | { read x1 y1 x2 y2; [ -n "$y2" ] || { echo "no node: $1" >&2; return 1; }
+                        adb shell input tap $(( (x1+x2)/2 )) $(( (y1+y2)/2 )); }
+}
+```
+
+`tap_text` taps by label because the Connect button moved about 50 pixels
+between two fresh AVDs of the same image. Build the debug APK first ("Build"
+above).
+
+### AAOS emulator setup (once)
+
+`sdkmanager` comes from the SDK's `cmdline-tools` package (Android Studio's SDK
+Manager installs it, or `brew install --cask android-commandlinetools`).
+
+```sh
+yes | sdkmanager --licenses
+sdkmanager "platform-tools" "emulator" "system-images;android-34-ext9;android-automotive;arm64-v8a"
+echo no | avdmanager create avd -n room_aaos \
+  -k "system-images;android-34-ext9;android-automotive;arm64-v8a" -d automotive_1024p_landscape
+```
+
+Tested with emulator 37.3.10 and system image revision 6 on an arm64 Mac.
+
+### Run a check
+
+Boot it headless and install the debug build:
+
+```sh
+emulator -avd room_aaos -port 5560 -no-audio -no-boot-anim -no-snapshot-save -no-window &
+export ANDROID_SERIAL=emulator-5560
+adb wait-for-device
+until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 3; done
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Connect the app to the daemon. The URL goes through a variable so the token
+never prints:
+
+```sh
+URL="$(~/.cursor/tts/scripts/mobile_url.sh)"
+adb shell am start -a android.intent.action.SEND -t text/plain \
+  --es android.intent.extra.TEXT "'$URL'" -n com.dougiefresh49.roomofdevs/.SetupActivity
+sleep 3
+tap_text CONNECT
+sleep 5
+ui | grep -Eo 'Connected: [0-9]+ threads'
+```
+
+The Tailscale URL from `mobile_url.sh` routes from the emulator as is. The
+connection survives `adb install -r` of another debug build. Don't screenshot
+the setup screen: it shows the token.
+
+Open the Room tab, screenshot it, list the tile titles, tap one, and screenshot
+again. The image has two displays, so `screencap` needs the main display's id:
+
+```sh
+adb shell am force-stop com.android.car.media
+adb shell am start -a android.car.intent.action.MEDIA_TEMPLATE \
+  --es android.car.intent.extra.MEDIA_COMPONENT com.dougiefresh49.roomofdevs/.RoomMediaService
+sleep 6
+D="$(adb shell dumpsys SurfaceFlinger --display-id | awk 'NR==1{print $2}')"
+adb exec-out screencap -d "$D" -p > /tmp/room-grid.png
+ui | grep -Eo 'text="[^"]+"'   # tile titles, each followed by its subtitle
+tap_text scratch                # a project tile title from that list
+sleep 4
+adb exec-out screencap -d "$D" -p > /tmp/room-tile.png
+```
+
+The `force-stop` makes the media center rebind, so a newly installed build
+shows up. Stop the emulator with `adb emu kill`.
+
+### Android Auto in the DHU (needs the owner once)
+
+Google's Desktop Head Unit (`extras;google;auto` 2.0) renders the Android Auto
+screen in a Mac window, fed by the Android Auto app's head unit server on a
+phone or emulator. Every Google Play phone image tried (API 34, 35 and 36,
+arm64) ships Android Auto only as a stub (`1.2.5xxxxx-stub`) whose settings
+open the Play Store sign-in, so the full app needs a Google account. These steps
+ran up to that point:
+
+```sh
+sdkmanager "extras;google;auto" "system-images;android-35;google_apis_playstore;arm64-v8a"
+echo no | avdmanager create avd -n room_auto \
+  -k "system-images;android-35;google_apis_playstore;arm64-v8a" -d pixel_7
+emulator -avd room_auto -port 5554 -no-audio -no-boot-anim -no-snapshot-save &
+export ANDROID_SERIAL=emulator-5554
+adb wait-for-device
+until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 3; done
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+URL="$(~/.cursor/tts/scripts/mobile_url.sh)"
+adb shell am start -a android.intent.action.SEND -t text/plain \
+  --es android.intent.extra.TEXT "'$URL'" -n com.dougiefresh49.roomofdevs/.SetupActivity
+sleep 3
+tap_text CONNECT
+adb shell am start -n \
+  com.google.android.projection.gearhead/com.google.android.apps.auto.components.app.stubapp.StubSettingsActivity
+```
+
+**Owner only:** on the Play Store screen the last command opens, sign in and
+update Android Auto. Not yet done by anyone, so the rest is unverified: in
+Android Auto settings tap Version about ten times, then in the overflow menu
+choose Start head unit server, and in Developer settings turn on Unknown
+sources. Then:
+
+```sh
+adb forward tcp:5277 tcp:5277
+"$ANDROID_HOME/extras/google/auto/desktop-head-unit" --adb
+```
+
+Against the stub, the DHU prints `connected.` and then `Failed to read from
+transport - disconnect. Exiting...`. Its console reads stdin; its help strings
+list `screenshot <file>`, a touch `tap <x> <y>`, `day`, `night` and `quit`, none
+of which could run here without a session. It has no flag to mute audio, so
+media plays on the Mac's speakers.
 
 ## Playback contract
 
