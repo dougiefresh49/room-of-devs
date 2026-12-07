@@ -117,8 +117,6 @@ jobs:
           files: android/RoomOfDevs.apk
           generate_release_notes: true
           make_latest: ${{ steps.release.outputs.make_latest }}
-          # A rerun keeps the APK already attached instead of deleting it first.
-          overwrite_files: false
       - name: Remove release keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/room-release.p12"

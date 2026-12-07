@@ -36,8 +36,9 @@ secrets. Every merge to `main` that changes `android/**` (or that workflow)
 builds a signed `RoomOfDevs.apk`, tags it `android-v0.1.<versionCode>`, and
 publishes it as the repository's latest release, with no human step. Merges
 that don't touch Android cut no release. Pushing an `android-v*` tag by hand
-also attaches the APK to that tag's release; dispatching the workflow builds a
-signed artifact only.
+also attaches the APK to that tag's release. Dispatching the workflow on `main`
+or a branch builds a signed artifact only; a dispatch on a tag older than this
+change runs that tag's old workflow, which re-attaches its APK.
 
 The newest APK is always at
 [releases/latest](https://github.com/dougiefresh49/room-of-devs/releases/latest)
