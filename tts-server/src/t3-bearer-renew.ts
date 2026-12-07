@@ -26,6 +26,9 @@ interface RenewOptions {
 }
 
 let running = false;
+// The in-flight script's group, so daemon shutdown can end it (detached, it
+// is outside the group `tts-server.sh stop` kills).
+let stopActive: (() => void) | null = null;
 
 /** Due when a bearer exists with a readable expiry under the window (expired counts). */
 export function t3BearerRenewalDue(
@@ -96,6 +99,7 @@ function runScript(scriptPath: string): Promise<{ ok: boolean; reason: string }>
       settled = true;
       clearTimeout(timer);
       clearTimeout(killTimer);
+      stopActive = null;
       resolve({ ok, reason });
     };
     // Its own process group, so a timeout reaches the T3 CLI it is waiting on
@@ -113,6 +117,7 @@ function runScript(scriptPath: string): Promise<{ ok: boolean; reason: string }>
         /* already gone */
       }
     };
+    stopActive = () => killGroup("SIGTERM");
     // The script's own messages are fixed `t3-provision-bearer: <reason>`
     // lines; its CLI children write to /dev/null, so no credential reaches here.
     child.stderr?.on("data", (chunk: Buffer) => {
@@ -150,9 +155,13 @@ function failureMessage(
   reason: string,
   willRetry: boolean,
 ): string {
+  // Not retrying means the installed bearer has no readable expiry, which
+  // t3-reply.ts treats as not provisioned: replies have stopped already.
+  if (!willRetry) {
+    return "Phone replies to T3 cards stopped: bearer renewal installed a bearer the daemon cannot read. Not retrying; needs a look.";
+  }
   const when = expired ? `stopped at ${expires}` : `stop at ${expires}`;
-  const next = willRetry ? "Retrying every 6 hours." : "Not retrying; needs a look.";
-  return `Phone replies to T3 cards ${when}: bearer renewal failed (${reason}). ${next}`;
+  return `Phone replies to T3 cards ${when}: bearer renewal failed (${reason}). Retrying every 6 hours.`;
 }
 
 /** One check: renew when due, notify Doug when renewal fails. Never throws. */
@@ -203,6 +212,11 @@ export async function checkT3BearerRenewal(opts: RenewOptions = {}): Promise<Ren
   } finally {
     running = false;
   }
+}
+
+/** Daemon shutdown: SIGTERM an in-flight run so its cleanup trap runs. */
+export function stopT3BearerRenewal(): void {
+  stopActive?.();
 }
 
 /** At boot (after a minute) and every 6 hours. */

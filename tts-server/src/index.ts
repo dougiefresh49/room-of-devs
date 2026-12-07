@@ -49,7 +49,7 @@ import { emitNotice } from "./services/commands.js";
 import { bumpSnapshot } from "./state-watch.js";
 import { log } from "./logger.js";
 import { startArchiveDrain } from "./replay-archive.js";
-import { startT3BearerRenewal } from "./t3-bearer-renew.js";
+import { startT3BearerRenewal, stopT3BearerRenewal } from "./t3-bearer-renew.js";
 
 loadEnv();
 
@@ -632,6 +632,7 @@ process.on("SIGTERM", () => {
   stopMobileHttp();
   stopPanelWs();
   stopCurrent();
+  stopT3BearerRenewal();
   process.exit(0);
 });
 
@@ -648,5 +649,6 @@ process.on("SIGINT", () => {
   stopMobileHttp();
   stopPanelWs();
   stopCurrent();
+  stopT3BearerRenewal();
   process.exit(0);
 });
