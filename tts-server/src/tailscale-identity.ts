@@ -50,7 +50,10 @@ function logCheckError(reason: string): void {
   const now = Date.now();
   if (now - lastErrorLogAt < ERROR_LOG_INTERVAL_MS) return;
   lastErrorLogAt = now;
-  log("tailscale-identity", `Tailscale identity check failed (${reason}); tailnet requests get 401`);
+  log(
+    "tailscale-identity",
+    `Tailscale identity check failed (${reason}); tailnet requests get 401`,
+  );
 }
 
 function cliPath(): string {
