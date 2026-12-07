@@ -20,6 +20,7 @@ import {
 } from "./config.js";
 import { isProcessing } from "./playback-locks.js";
 import { log } from "./logger.js";
+import { updateJsonFile } from "./json-file-lock.js";
 import { loadTeamMap, writeTeamMap, tmuxForSession } from "./team-map.js";
 import { clearLiveSession } from "./live-mode.js";
 import { t3DoneSessionIds } from "./t3-thread-state.js";
@@ -68,12 +69,6 @@ function readState(sessionId: string): StateFile | null {
   }
 }
 
-function atomicWriteJson(path: string, data: unknown): void {
-  const tmp = `${path}.tmp.${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
-  renameSync(tmp, path);
-}
-
 function tmuxSessionAlive(tmuxName: string): boolean {
   try {
     const r = spawnSync("tmux", ["has-session", "-t", `=${tmuxName}`], {
@@ -87,11 +82,11 @@ function tmuxSessionAlive(tmuxName: string): boolean {
 
 function removeSessionVoice(sessionId: string): void {
   try {
-    if (!existsSync(SESSION_VOICES_PATH)) return;
-    const data = JSON.parse(readFileSync(SESSION_VOICES_PATH, "utf-8")) as Record<string, unknown>;
-    if (!data || typeof data !== "object" || !(sessionId in data)) return;
-    delete data[sessionId];
-    atomicWriteJson(SESSION_VOICES_PATH, data);
+    updateJsonFile(SESSION_VOICES_PATH, (data) => {
+      if (!(sessionId in data)) return false;
+      delete data[sessionId];
+      return true;
+    });
   } catch {
     /* ignore */
   }
@@ -100,12 +95,11 @@ function removeSessionVoice(sessionId: string): void {
 /** Put back a session's voice binding, unless it already has one. */
 export function restoreSessionVoice(sessionId: string, voiceId: string): void {
   try {
-    const data = existsSync(SESSION_VOICES_PATH)
-      ? (JSON.parse(readFileSync(SESSION_VOICES_PATH, "utf-8")) as Record<string, unknown>)
-      : {};
-    if (!data || typeof data !== "object" || data[sessionId]) return;
-    data[sessionId] = voiceId;
-    atomicWriteJson(SESSION_VOICES_PATH, data);
+    updateJsonFile(SESSION_VOICES_PATH, (data) => {
+      if (data[sessionId]) return false;
+      data[sessionId] = voiceId;
+      return true;
+    });
   } catch {
     /* ignore */
   }

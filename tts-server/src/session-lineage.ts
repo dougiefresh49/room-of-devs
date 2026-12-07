@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "fs";
+import { existsSync, readFileSync, readdirSync, unlinkSync } from "fs";
 import { join } from "path";
 import { pathToFileURL } from "url";
 import {
@@ -12,6 +12,7 @@ import {
 import { loadTeamMap, writeTeamMap } from "./team-map.js";
 import { purgeSessionQueue } from "./state.js";
 import { log } from "./logger.js";
+import { atomicWriteJson, updateJsonFile } from "./json-file-lock.js";
 
 // Claude Code's /clear (and /resume) keeps the same process — and therefore the
 // same ~/.claude/sessions/<pid>.json registry file — but rotates the sessionId
@@ -29,12 +30,6 @@ interface LineageEntry {
 }
 
 type Lineage = Record<string, LineageEntry>;
-
-function atomicWriteJson(path: string, data: unknown): void {
-  const tmp = `${path}.tmp.${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
-  renameSync(tmp, path);
-}
 
 function loadLineage(): Lineage {
   try {
@@ -82,15 +77,15 @@ function readRegistry(): Lineage {
 }
 
 // Move map[oldId] → map[newId] unless newId already has an explicit entry.
+// Under the map's lock: shell hooks write session_voices.json too (#144).
 function rekeyJsonMap(path: string, oldId: string, newId: string): boolean {
   try {
-    if (!existsSync(path)) return false;
-    const data = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
-    if (!(oldId in data)) return false;
-    if (!(newId in data)) data[newId] = data[oldId];
-    delete data[oldId];
-    atomicWriteJson(path, data);
-    return true;
+    return updateJsonFile(path, (data) => {
+      if (!(oldId in data)) return false;
+      if (!(newId in data)) data[newId] = data[oldId];
+      delete data[oldId];
+      return true;
+    });
   } catch {
     return false;
   }
