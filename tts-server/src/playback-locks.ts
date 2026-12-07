@@ -87,16 +87,10 @@ export function acquireLock(): LockToken | null {
   try {
     return writeLockFile();
   } catch {
-    // Lock exists — take over only from a dead holder, or from our own PID
-    // when no caller in this process holds a token (a release whose unlink
-    // failed, or a lock left by an earlier process with our recycled PID).
+    // Lock exists — take over only from a dead holder.
     try {
-      const pid = Number(readFileSync(STREAM_LOCK, "utf-8").trim());
-      if (pid === process.pid && heldToken) return null; // held in this process
-      if (pid !== process.pid) {
-        process.kill(pid, 0);
-        return null; // live holder
-      }
+      process.kill(Number(readFileSync(STREAM_LOCK, "utf-8").trim()), 0);
+      return null; // live holder
     } catch {
       /* holder dead or lock unreadable — reclaim below */
     }
@@ -143,12 +137,13 @@ export function waitForLock(timeoutMs = 600_000): Promise<LockToken> {
   });
 }
 
-// Idempotent: releasing a token twice, or after another caller took the lock,
-// leaves the current holder's lock alone. If the unlink fails, the token is
-// still spent: acquireLock treats our PID with no token held as orphaned.
+// Never removes the lock while another caller in this process holds a token
+// (#148). With no token held, any release removes a lock still carrying our
+// PID: that is an orphan from a release whose unlink failed, and cleaning it
+// up on the next release is the recovery the PID-only release always had.
 export function releaseLock(token: LockToken): void {
-  if (token !== heldToken) {
-    if (heldToken) log("audio", "releaseLock: lock has a newer holder — left in place");
+  if (heldToken && token !== heldToken) {
+    log("audio", "releaseLock: lock has a newer holder — left in place");
     return;
   }
   heldToken = null;
