@@ -64,28 +64,41 @@ export function clearProcessing(basename: string): void {
   } catch {}
 }
 
-export function acquireLock(): boolean {
+// Every in-daemon holder writes the same PID into the lock file, so the PID
+// alone can't say WHICH caller holds it. Each successful acquire mints a token;
+// releaseLock() only removes the lock while that token is still the holder.
+// A late release (the phone grant's final one, after a Mac clip took the lock
+// during its playback window) is then a no-op instead of dropping the Mac
+// clip's lock (#148). The file format stays a bare PID for the shell readers.
+export type LockToken = symbol;
+let heldToken: LockToken | null = null;
+
+function writeLockFile(): LockToken {
+  writeFileSync(STREAM_LOCK, String(process.pid), { flag: "wx" });
+  heldToken = Symbol("stream-lock");
+  return heldToken;
+}
+
+export function acquireLock(): LockToken | null {
   // Exclusive-create, like claimProcessing: holders include OTHER processes
   // (phrases.ts, announce.ts, play_node.sh), so a check-then-write here was
   // a real interprocess race — two winners talk over each other and the
   // second releaseLock() deletes the first's lock.
   try {
-    writeFileSync(STREAM_LOCK, String(process.pid), { flag: "wx" });
-    return true;
+    return writeLockFile();
   } catch {
     // Lock exists — take over only from a dead holder.
     try {
       process.kill(Number(readFileSync(STREAM_LOCK, "utf-8").trim()), 0);
-      return false; // live holder
+      return null; // live holder
     } catch {
       /* holder dead or lock unreadable — reclaim below */
     }
-    if (!takeoverStale(STREAM_LOCK)) return false; // lost the reclaim race
+    if (!takeoverStale(STREAM_LOCK)) return null; // lost the reclaim race
     try {
-      writeFileSync(STREAM_LOCK, String(process.pid), { flag: "wx" });
-      return true;
+      return writeLockFile();
     } catch {
-      return false; // a third process created a fresh lock first
+      return null; // a third process created a fresh lock first
     }
   }
 }
@@ -93,14 +106,16 @@ export function acquireLock(): boolean {
 // Timeout must exceed the longest possible playback (~4-5 min for a
 // 4,800-char message), otherwise we steal the lock from a live holder
 // and talk over it.
-export function waitForLock(timeoutMs = 600_000): Promise<boolean> {
+export function waitForLock(timeoutMs = 600_000): Promise<LockToken> {
   return new Promise((resolve) => {
-    if (acquireLock()) return resolve(true);
+    const first = acquireLock();
+    if (first) return resolve(first);
     const start = Date.now();
     const interval = setInterval(() => {
-      if (acquireLock()) {
+      const token = acquireLock();
+      if (token) {
         clearInterval(interval);
-        resolve(true);
+        resolve(token);
       } else if (Date.now() - start > timeoutMs) {
         // Only steal from a dead holder; if it's alive, keep waiting.
         let holderAlive = false;
@@ -109,21 +124,34 @@ export function waitForLock(timeoutMs = 600_000): Promise<boolean> {
           process.kill(pid, 0);
           holderAlive = true;
         } catch {}
-        if (!holderAlive && acquireLock()) {
+        const stolen = holderAlive ? null : acquireLock();
+        if (stolen) {
           // acquireLock's wx path does the dead-holder takeover atomically —
           // a raw overwrite here could clobber a lock someone else just won.
           clearInterval(interval);
           log("audio", "Lock timeout — holder dead, stealing");
-          resolve(true);
+          resolve(stolen);
         }
       }
     }, 500);
   });
 }
 
-export function releaseLock(): void {
+// Never removes the lock while another caller in this process holds a token
+// (#148). With no token held, any release removes a lock still carrying our
+// PID: that is an orphan from a release whose unlink failed, and cleaning it
+// up on the next release is the recovery the PID-only release always had.
+// A caller that never acquired passes null, which can only clean an orphan.
+export function releaseLock(token: LockToken | null): void {
+  if (heldToken && token !== heldToken) {
+    log("audio", "releaseLock: lock has a newer holder — left in place");
+    return;
+  }
+  heldToken = null;
   try {
     const stored = readFileSync(STREAM_LOCK, "utf-8").trim();
     if (stored === String(process.pid)) unlinkSync(STREAM_LOCK);
-  } catch {}
+  } catch (err: any) {
+    if (err?.code !== "ENOENT") log("audio", `releaseLock: unlink failed (${err?.code ?? err})`);
+  }
 }

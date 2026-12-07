@@ -62,7 +62,8 @@ export async function maybeFireDeferredAnnounce(): Promise<void> {
     // busy, leave the file intact and return — the next settle point retries.
     // Holding the lock across playback keeps a grant/auto-play from talking over
     // the nudge, and only unlinking after acquiring means a lost race never drops it.
-    if (!acquireLock()) return;
+    const lock = acquireLock();
+    if (!lock) return;
     try {
       const raw = readFileSync(PENDING_ANNOUNCE, "utf-8");
       const ids = [
@@ -102,7 +103,7 @@ export async function maybeFireDeferredAnnounce(): Promise<void> {
         }
       }
     } finally {
-      releaseLock();
+      releaseLock(lock);
     }
   } catch (err: any) {
     log("announce", `maybeFireDeferredAnnounce failed: ${err.message}`);

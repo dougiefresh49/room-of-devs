@@ -77,7 +77,8 @@ async function playPlanAck(boundTarget: string | null): Promise<void> {
 
   const files = getPhrasesForVoice(voiceId, "ack");
   if (files.length === 0) return;
-  if (!acquireLock()) {
+  const lock = acquireLock();
+  if (!lock) {
     // Floor busy — exit-2 semantics, never wait.
     log("interpreter", "plan ack skipped — floor busy");
     return;
@@ -91,7 +92,7 @@ async function playPlanAck(boundTarget: string | null): Promise<void> {
       timestamp: new Date().toISOString(),
     });
   } finally {
-    releaseLock();
+    releaseLock(lock);
   }
 }
 

@@ -146,12 +146,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // is disposable); exit 2 signals the caller the floor was busy so it can
     // defer the hand instead of playing. Release before exit (process.exit skips
     // the finally otherwise).
-    if (!acquireLock()) process.exit(2);
+    const lock = acquireLock();
+    if (!lock) process.exit(2);
     let played = false;
     try {
       played = await playRandomPhrase(voiceId, kind, "meta");
     } finally {
-      releaseLock();
+      releaseLock(lock);
     }
     process.exit(played ? 0 : 1);
   }
