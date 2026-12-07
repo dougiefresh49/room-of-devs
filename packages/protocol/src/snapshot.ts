@@ -105,6 +105,25 @@ export const PhoneAckSchema = v.object({
 });
 export type PhoneAck = v.InferOutput<typeof PhoneAckSchema>;
 
+/**
+ * A T3 thread whose card was cleaned when the thread was settled (#102), from
+ * the daemon's t3_settled.json record. Read-only: the phone lists these and
+ * replays their saved clips (#134).
+ */
+export const SettledSessionViewSchema = v.object({
+  sessionId: v.string(),
+  threadId: v.string(),
+  /** T3 thread title at cleanup. */
+  title: v.string(),
+  /** The card's name at cleanup (used to hide a hidden dev's thread). */
+  name: v.string(),
+  character: v.nullable(v.string()),
+  project: v.nullable(v.string()),
+  /** ISO time the card was cleaned. */
+  cleanedAt: v.string(),
+});
+export type SettledSessionView = v.InferOutput<typeof SettledSessionViewSchema>;
+
 export const PanelSnapshotSchema = v.object({
   /**
    * Daemon-local monotonic revision, stamped per snapshot build (Phase 0,
@@ -135,5 +154,11 @@ export const PanelSnapshotSchema = v.object({
   phoneAck: v.nullable(PhoneAckSchema),
   /** Queue items in failed/ — synthesis/playback failures the user should see. */
   failedCount: v.optional(v.number()),
+  /**
+   * Recently settled T3 threads, newest cleanedAt first, bounded by the
+   * record's 3-day TTL. Excludes any session that has a card in `agents`.
+   * Additive; readers default to [].
+   */
+  settled: v.optional(v.array(SettledSessionViewSchema)),
 });
 export type PanelSnapshot = v.InferOutput<typeof PanelSnapshotSchema>;
