@@ -134,15 +134,13 @@ function deriveState(sessionId: string, excludeFile?: string): SessionState {
   return "idle";
 }
 
-// The registry's name, unless Claude derived it from the cwd folder
-// ("<worktree-folder>-<hex>"): a raw folder name is never a card title (#167).
-function registryCardName(info: SessionInfo | undefined): string | undefined {
-  return info && info.nameSource !== "derived" ? info.name : undefined;
-}
-
-// A card with no real name yet reads as its project, not its folder or id.
-function fallbackCardName(sessionId: string, info: SessionInfo | undefined): string {
-  return (info?.cwd && projectNameForDir(info.cwd)) || sessionId.slice(0, 12);
+// While the session is in the registry its name there wins, unless Claude
+// derived it from the cwd folder ("<worktree-folder>-<hex>"): a raw folder name
+// is never a card title (#167), so the card reads as its project instead. That
+// also replaces team.sh's folder-basename seed on the session's first hook.
+function cardNameFromRegistry(sessionId: string, info: SessionInfo): string {
+  if (info.nameSource !== "derived") return info.name;
+  return (info.cwd && projectNameForDir(info.cwd)) || sessionId.slice(0, 12);
 }
 
 // Atomic write (tmp + rename) so readers never see partial JSON.
@@ -170,7 +168,9 @@ export function setSessionState(
 
     const info = getActiveSessions().find((s) => s.sessionId === sessionId);
     const name =
-      opts?.name ?? registryCardName(info) ?? existing?.name ?? fallbackCardName(sessionId, info);
+      opts?.name ??
+      (info ? cardNameFromRegistry(sessionId, info) : existing?.name) ??
+      sessionId.slice(0, 12);
     // Sticky: the registry file vanishes on teardown, so carry the flag forward.
     const sdk = opts?.sdk === true || existing?.sdk === true || isSdkEntrypoint(info?.entrypoint);
 

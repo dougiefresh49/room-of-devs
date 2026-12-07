@@ -427,17 +427,24 @@ export function isNestedSession(sessionId: string): boolean {
   if (!self?.pid) return false;
   const sessionPids = new Set(sessions.filter((s) => s !== self).map((s) => s.pid));
   if (sessionPids.size === 0) return false;
-  const r = spawnSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf-8", timeout: 2000 });
+  const r = spawnSync("ps", ["-axo", "pid=,ppid=,comm="], { encoding: "utf-8", timeout: 2000 });
   if (r.status !== 0 || !r.stdout) return false;
-  const parentOf = new Map<number, number>();
+  const procs = new Map<number, { ppid: number; comm: string }>();
   for (const line of r.stdout.split("\n")) {
-    const [pid, ppid] = line.trim().split(/\s+/).map(Number);
-    if (pid && ppid !== undefined) parentOf.set(pid, ppid);
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (m) procs.set(Number(m[1]), { ppid: Number(m[2]), comm: m[3]!.trim() });
   }
-  let pid = parentOf.get(self.pid);
+  // A registry file outlives a crashed session, and its pid can be reused by
+  // the T3 app or a tmux server: an ancestor counts only while it is still
+  // the same program as this session's own process.
+  const selfComm = procs.get(self.pid)?.comm;
+  if (!selfComm) return false;
+  let pid = procs.get(self.pid)?.ppid;
   for (let depth = 0; pid && pid > 1 && depth < 64; depth++) {
-    if (sessionPids.has(pid)) return true;
-    pid = parentOf.get(pid);
+    const proc = procs.get(pid);
+    if (!proc) return false;
+    if (sessionPids.has(pid) && proc.comm === selfComm) return true;
+    pid = proc.ppid;
   }
   return false;
 }
