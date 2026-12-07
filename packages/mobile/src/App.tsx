@@ -70,8 +70,10 @@ function useClock(intervalMs = 15_000): number {
  * signals collapse into a single queued rerun. Serialization guarantees a
  * stale response can never overwrite a newer catalog or prune from it.
  */
-function useReplayList(): { all: ReplayEntry[]; refresh: () => void } {
+function useReplayList(): { all: ReplayEntry[]; loaded: boolean; refresh: () => void } {
   const [all, setAll] = useState<ReplayEntry[]>([]);
+  // False until the first fetch answers, so an empty list isn't read as "no clips".
+  const [loaded, setLoaded] = useState(false);
   const inFlight = useRef(false);
   const queued = useRef(false);
   const refresh = useCallback(function run() {
@@ -84,6 +86,7 @@ function useReplayList(): { all: ReplayEntry[]; refresh: () => void } {
       .then((list) => {
         pruneToFiles(list.map((e) => e.file));
         setAll(list);
+        setLoaded(true);
       })
       .catch(() => {
         /* keep prior list */
@@ -98,7 +101,7 @@ function useReplayList(): { all: ReplayEntry[]; refresh: () => void } {
   }, []);
   useEffect(() => refresh(), [refresh]);
   useEffect(() => audioController.onListDirty(refresh), [refresh]);
-  return { all, refresh };
+  return { all, loaded, refresh };
 }
 
 /** An entry's raw session name: sidecar sessionName, else the agent's name. */
@@ -134,7 +137,7 @@ export function App() {
   const [pickerOpen, setPickerOpen] = useState(false);
   // Active / Settled switch (#134): per-device view state, Active on load.
   const [roomTab, setRoomTab] = useState<"active" | "settled">("active");
-  const { all: replayAll } = useReplayList();
+  const { all: replayAll, loaded: replayLoaded } = useReplayList();
 
   const connected = selectConnected(state);
   const held = selectRoomHeld(state);
@@ -306,23 +309,29 @@ export function App() {
             <TabsTrigger value="active" className="py-2 text-sm">
               Active
               {raisedCount > 0 ? (
-                <span
-                  aria-label={`${raisedCount} with an update ready`}
-                  className="font-[family-name:var(--rig-mono)] text-[11px] text-accent"
-                >
-                  {raisedCount}
-                </span>
+                <>
+                  <span
+                    aria-hidden
+                    className="font-[family-name:var(--rig-mono)] text-[11px] text-state-hand-raised"
+                  >
+                    {raisedCount}
+                  </span>
+                  <span className="sr-only">{`, ${raisedCount} with an update ready`}</span>
+                </>
               ) : null}
             </TabsTrigger>
             <TabsTrigger value="settled" className="py-2 text-sm">
               Settled
               {settled.length > 0 ? (
-                <span
-                  aria-label={`${settled.length} settled`}
-                  className="font-[family-name:var(--rig-mono)] text-[11px] text-fg-faint"
-                >
-                  {settled.length}
-                </span>
+                <>
+                  <span
+                    aria-hidden
+                    className="font-[family-name:var(--rig-mono)] text-[11px] text-fg-faint"
+                  >
+                    {settled.length}
+                  </span>
+                  <span className="sr-only">{`, ${settled.length} threads`}</span>
+                </>
               ) : null}
             </TabsTrigger>
           </TabsList>
@@ -351,7 +360,7 @@ export function App() {
           <TabsContent value="settled">
             <SettledGrid
               settled={settled}
-              hasClip={(sessionId) => settledWithClip.has(sessionId)}
+              hasClip={(sessionId) => !replayLoaded || settledWithClip.has(sessionId)}
               clock={clock}
               onReplayLast={handleReplaySettled}
             />
