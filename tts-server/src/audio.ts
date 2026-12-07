@@ -1,4 +1,4 @@
-import { spawn } from "child_process";
+import { spawn, type ChildProcess } from "child_process";
 import { existsSync, readFileSync, readdirSync } from "fs";
 import { loadConfig } from "./config.js";
 import { log } from "./logger.js";
@@ -103,18 +103,28 @@ export function replayLast(nth = 1, speedFactor = 1.0, forSessionId?: string): P
 /**
  * Mobile play_replay: play a bare filename from ~/.cursor/tts/replay via
  * ffplay -ss <offset>. Free (no synthesis). Returns false if the file is
- * missing or the stream lock is held; otherwise acquires the lock, starts
+ * missing, the offset is out of range, the stream lock is held, or setup
+ * throws (the lock is released); otherwise acquires the lock, starts
  * playback (fire-and-forget), and releases on close.
  */
 export function startPlayReplay(file: string, offsetSec = 0): boolean {
   const filePath = join(REPLAY_DIR, file);
   if (!existsSync(filePath)) return false;
-  const lock = acquireLock();
-  if (!lock) return false;
 
   const { ctx, meta } = loadReplayAttribution(filePath);
   const config = loadConfig();
   const residual = replayResidual(config.default_speed, meta);
+
+  // Backdate startedAt by the seek offset (in wall time: file-time ÷ rate) so
+  // progress renders the true position and a later Mac→phone hop resumes there.
+  // A finite but huge offset (1e20) is out of Date's range: reject it before
+  // the lock is taken, since toISOString() would throw (#157).
+  const startedMs = new Date(Date.now() - (offsetSec * 1000) / residual).getTime();
+  if (Number.isNaN(startedMs)) {
+    log("audio", `play_replay: offset ${offsetSec}s out of range, rejected`);
+    return false;
+  }
+  const startedAt = new Date(startedMs).toISOString();
 
   const ffplayArgs = [
     "-nodisp",
@@ -128,25 +138,17 @@ export function startPlayReplay(file: string, offsetSec = 0): boolean {
   ];
   if (residual !== 1.0) ffplayArgs.push("-af", `atempo=${residual}`);
 
+  const lock = acquireLock();
+  if (!lock) return false;
+
   log(
     "audio",
     `play_replay: ${file} offset=${offsetSec}s${residual !== 1.0 ? ` atempo=${residual}` : ""}`,
   );
 
-  // Backdate startedAt by the seek offset (in wall time: file-time ÷ rate) so
-  // progress renders the true position and a later Mac→phone hop resumes there.
-  const startedAt = new Date(Date.now() - (offsetSec * 1000) / residual).toISOString();
-  beginSessionPlayback(ctx, meta, startedAt, residual);
-  // Surface the file on now-playing so phone handoff can resume the same track.
-  if (ctx !== "meta" && ctx.sessionId) {
-    stampReplayFileCas(ctx.sessionId, startedAt, file);
-  }
-
-  const child = spawn("ffplay", ffplayArgs, { stdio: "ignore" });
-  playerRef.current = child;
-  writePidFiles(child.pid);
-  const stopHealer = startSuspendHealer(child);
-
+  let child: ChildProcess | null = null;
+  let published = false;
+  let stopHealer = () => {};
   let settled = false;
   const settle = () => {
     if (settled) return;
@@ -154,15 +156,49 @@ export function startPlayReplay(file: string, offsetSec = 0): boolean {
     stopHealer();
     if (playerRef.current === child) playerRef.current = null;
     removePidFiles();
-    clearNowPlaying();
+    // Only a frame this replay wrote: a failed write leaves an older one
+    // (a phone grant's) in place, and it stays.
+    if (published) clearNowPlaying();
     endSessionPlayback(ctx);
     releaseLock(lock);
   };
-  child.on("error", (err) => {
-    log("audio", `play_replay ffplay error: ${err.message}`);
+
+  // Everything between acquire and the close handler runs under this try: a
+  // throw here used to hold the lock until a daemon restart (#157).
+  try {
+    // A failed write throws to the catch below, before spawn: the phone
+    // pauses on this frame, so a replay that can't publish it doesn't play.
+    beginSessionPlayback(ctx, meta, startedAt, residual);
+    published = true;
+    // Surface the file on now-playing so phone handoff can resume the same track.
+    if (ctx !== "meta" && ctx.sessionId) {
+      stampReplayFileCas(ctx.sessionId, startedAt, file);
+    }
+
+    const player = spawn("ffplay", ffplayArgs, { stdio: "ignore" });
+    child = player;
+    player.on("error", (err) => {
+      log("audio", `play_replay ffplay error: ${err.message}`);
+      // A spawned player whose signal failed is still alive: close settles.
+      if (player.pid !== undefined) return;
+      settle();
+    });
+    player.on("close", () => settle());
+    playerRef.current = player;
+    writePidFiles(player.pid);
+    stopHealer = startSuspendHealer(player);
+  } catch (err: any) {
+    log("audio", `play_replay setup failed: ${err?.message ?? err}`);
+    if (child) {
+      // The close handler settles: releasing here would free the lock while
+      // the player is still alive.
+      child.kill("SIGTERM");
+      return false;
+    }
+    // Nothing spawned, so no close will come: settle here.
     settle();
-  });
-  child.on("close", () => settle());
+    return false;
+  }
   return true;
 }
 

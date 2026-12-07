@@ -1,4 +1,4 @@
-import { spawn } from "child_process";
+import { spawn, type ChildProcess } from "child_process";
 import { writeFileSync } from "fs";
 import { loadConfig } from "./config.js";
 import { log } from "./logger.js";
@@ -119,12 +119,17 @@ async function playStreamToPhone(
   // Finalize re-stamp: same startedAt, now with alignment + complete flag —
   // SSE broadcasts it even though nowPlayingKey doesn't change. Skipped when
   // the phone already sent phone_done mid-synthesis: a re-stamp would erase it.
+  // A failed re-stamp must not skip onPersisted: the item is billed and saved.
   if (sessionId && !phoneGrantDone(grantId)) {
-    writeNowPlaying(sessionId, replayMeta, alignment, startedAt, tempoRate, {
-      replayFile,
-      grantId,
-      synthesisComplete: true,
-    });
+    try {
+      writeNowPlaying(sessionId, replayMeta, alignment, startedAt, tempoRate, {
+        replayFile,
+        grantId,
+        synthesisComplete: true,
+      });
+    } catch (err: any) {
+      log("audio", `Phone grant ${grantId}: finalize re-stamp failed: ${err.message}`);
+    }
   }
 
   // Credits are spent and the audio is durably saved — retire the queue item
@@ -176,171 +181,234 @@ export function playStreamBuffer(
   // the caller retires the queue item here, before the playback-window wait.
   onPersisted?: () => void,
 ): Promise<number> {
-  return new Promise(async (resolve) => {
-    // tts.elSpeed is what the request baked in (up to 1.2x on v3, none on
-    // v4); the player makes up the rest of today's speed.
-    const audioStream = tts.audio;
-    const elSpeed = tts.elSpeed;
-    const rawSpeed = loadConfig().default_speed;
-    const tempoRate = residualTempo(rawSpeed, elSpeed);
-    if (replayMeta) replayMeta.elSpeed = elSpeed;
+  const grantId = basename(queueFile);
+  return new Promise((resolve) => {
+    let spawned: ChildProcess | undefined;
+    // An async executor swallowed any throw and left this promise pending, so
+    // the caller's finally (processing marker, stream lock) never ran (#157).
+    // The body runs as its own async function and a throw resolves 1.
+    (async () => {
+      // tts.elSpeed is what the request baked in (up to 1.2x on v3, none on
+      // v4); the player makes up the rest of today's speed.
+      const audioStream = tts.audio;
+      const elSpeed = tts.elSpeed;
+      const rawSpeed = loadConfig().default_speed;
+      const tempoRate = residualTempo(rawSpeed, elSpeed);
+      if (replayMeta) replayMeta.elSpeed = elSpeed;
 
-    if (sink === "none") {
-      resolve(
-        await playStreamToPhone(
-          audioStream,
-          queueFile,
-          ctx,
-          replayMeta,
-          getWords,
-          tempoRate,
-          onPersisted,
-        ),
-      );
-      return;
-    }
-
-    const ffplayArgs = ["-nodisp", "-autoexit", "-loglevel", "quiet", "-i", "pipe:0"];
-    if (tempoRate !== 1.0) {
-      ffplayArgs.push("-af", `atempo=${tempoRate}`);
-      log("audio", `Applying atempo=${tempoRate} (target=${rawSpeed}x, el=${elSpeed}x)`);
-    }
-
-    // Stable playback start for the whole session so progressive alignment
-    // updates keep the same reference point (Date.now() - startedAt).
-    const startedAt = new Date().toISOString();
-    const captioned = !!getWords && ctx !== "meta";
-    const sessionId = ctx !== "meta" ? ctx.sessionId : "";
-    let lastNpWrite = 0;
-    const pushAlignment = (force = false) => {
-      if (!captioned) return;
-      const now = Date.now();
-      if (!force && now - lastNpWrite < 300) return;
-      lastNpWrite = now;
-      try {
-        writeNowPlaying(sessionId, replayMeta, toTuples(getWords!()), startedAt, tempoRate);
-      } catch {}
-    };
-
-    beginSessionPlayback(ctx, replayMeta, startedAt, tempoRate);
-    const child = spawn("ffplay", ffplayArgs, {
-      stdio: ["pipe", "ignore", "ignore"],
-    });
-    playerRef.current = child;
-
-    writePidFiles(child.pid);
-    writeFileSync(PLAYBACK_FILE_REF, queueFile);
-    writeFileSync(AUDIO_REF, "streaming");
-
-    const replayChunks: Uint8Array[] = [];
-    // Early-stop drain: keep consuming ElevenLabs after ffplay dies (credits
-    // already spent) so the replay file is complete. Hard-capped at 90s from
-    // player-kill (not stream start).
-    const DRAIN_CAP_MS = 90_000;
-    let streamDone = false;
-    let playerClosed = false;
-    let replaySaved = false;
-    let drainDeadline: number | null = null;
-    // Holder object: the resolver is assigned inside the close callback, which
-    // TS flow analysis can't see — a plain let narrows to never at the call.
-    const drain: { done: (() => void) | null } = { done: null };
-
-    const saveAndStampReplay = () => {
-      if (replaySaved || replayChunks.length === 0) return;
-      replaySaved = true;
-      if (replayMeta) {
-        replayMeta.playbackRate = tempoRate;
-        if (captioned) replayMeta.alignment = toTuples(getWords!());
-      }
-      const filename = saveReplayFile(replayChunks, queueFile, replayMeta);
-      // B2: stamp into live or endedAt now-playing (CAS on sessionId+startedAt).
-      if (filename && sessionId) {
-        stampReplayFileCas(sessionId, startedAt, filename);
-      }
-    };
-
-    let settled = false;
-    const stopHealer = startSuspendHealer(child);
-    const settle = (code: number) => {
-      if (settled) return;
-      settled = true;
-      stopHealer();
-      if (playerRef.current === child) playerRef.current = null;
-      cleanup();
-      // The queue file being played is still in queue/ here — the daemon moves
-      // it to played/ only after this promise resolves — so exclude it from the
-      // recompute scan, or it would re-derive a phantom hand for itself.
-      endSessionPlayback(ctx, basename(queueFile));
-      resolve(code);
-    };
-
-    // Missing ffplay → spawn "error" (close never fires): resolve instead
-    // of wedging drainQueue. stdin "error" swallows EPIPE when playback is
-    // killed mid-stream, which would otherwise crash the watcher.
-    child.on("error", (err) => {
-      log("audio", `ffplay spawn error: ${err.message}`);
-      playerClosed = true;
-      settle(1);
-    });
-    child.stdin?.on("error", () => {});
-
-    child.on("close", (code) => {
-      playerClosed = true;
-      if (streamDone) {
-        // Normal path: stream already finished (and usually already saved).
-        saveAndStampReplay();
-        settle(code ?? 0);
+      if (sink === "none") {
+        resolve(
+          await playStreamToPhone(
+            audioStream,
+            queueFile,
+            ctx,
+            replayMeta,
+            getWords,
+            tempoRate,
+            onPersisted,
+          ),
+        );
         return;
       }
-      // Early stop (stop button / handoff): settle now — the caller's finally
-      // releases the lock right after resolve, in the correct order (old state
-      // published first). A detached drain keeps filling replayChunks and
-      // saves on completion/cap. Exit code 130 = stopped, never "success"
-      // (SIGTERM yields code null; ?? 0 would read as a clean finish).
-      drainDeadline = Date.now() + DRAIN_CAP_MS;
-      pendingDrain = new Promise<void>((r) => {
-        drain.done = r;
-      });
-      settle(130);
-    });
 
-    try {
-      for await (const chunk of audioStream) {
-        replayChunks.push(chunk);
-        if (!playerClosed && child.stdin && !child.stdin.destroyed) {
-          child.stdin.write(chunk);
-        }
-        if (!playerClosed) pushAlignment();
-        // Detached drain after player-kill — stop at the hard cap.
-        if (playerClosed && drainDeadline != null && Date.now() >= drainDeadline) {
-          log("audio", "Early-stop drain hit 90s cap — saving what we have");
-          break;
-        }
+      const ffplayArgs = ["-nodisp", "-autoexit", "-loglevel", "quiet", "-i", "pipe:0"];
+      if (tempoRate !== 1.0) {
+        ffplayArgs.push("-af", `atempo=${tempoRate}`);
+        log("audio", `Applying atempo=${tempoRate} (target=${rawSpeed}x, el=${elSpeed}x)`);
       }
-      streamDone = true;
-      if (!playerClosed) {
-        child.stdin?.end();
-        // Network stream finishes well ahead of realtime playback — flush the
-        // full alignment now so the panel has every word before audio drains.
-        pushAlignment(true);
-        // Full audio is in hand while ffplay is still playing — save + stamp
-        // so a mid-playback handoff already has replayFile on the record.
-        saveAndStampReplay();
-      } else {
-        // Player died first: this is the detached drain completing (or capped).
-        saveAndStampReplay();
+
+      // Stable playback start for the whole session so progressive alignment
+      // updates keep the same reference point (Date.now() - startedAt).
+      const startedAt = new Date().toISOString();
+      const captioned = !!getWords && ctx !== "meta";
+      const sessionId = ctx !== "meta" ? ctx.sessionId : "";
+      let lastNpWrite = 0;
+      const pushAlignment = (force = false) => {
+        if (!captioned) return;
+        const now = Date.now();
+        if (!force && now - lastNpWrite < 300) return;
+        lastNpWrite = now;
+        try {
+          writeNowPlaying(sessionId, replayMeta, toTuples(getWords!()), startedAt, tempoRate);
+        } catch {}
+      };
+
+      try {
+        beginSessionPlayback(ctx, replayMeta, startedAt, tempoRate);
+      } catch (err: any) {
+        // The phone pauses on this frame, so without it the Mac stays quiet.
+        // The stream is paid for: save it to replay and report a failure.
+        log("audio", `Now-playing write failed, saving to replay only: ${err?.message ?? err}`);
+        const chunks: Uint8Array[] = [];
+        try {
+          for await (const chunk of audioStream) chunks.push(chunk);
+        } catch (streamErr: any) {
+          log("audio", `Stream error while saving: ${streamErr?.message ?? streamErr}`);
+        }
+        if (replayMeta) {
+          replayMeta.playbackRate = tempoRate;
+          if (captioned) replayMeta.alignment = toTuples(getWords!());
+        }
+        if (chunks.length) saveReplayFile(chunks, queueFile, replayMeta);
+        endSessionPlayback(ctx, basename(queueFile));
+        resolve(1);
+        return;
       }
-    } catch (err: any) {
-      log("audio", `Stream pipe error: ${err.message}`);
-      streamDone = true;
-      if (!playerClosed) {
+      const child = spawn("ffplay", ffplayArgs, {
+        stdio: ["pipe", "ignore", "ignore"],
+      });
+      playerRef.current = child;
+
+      const replayChunks: Uint8Array[] = [];
+      // Early-stop drain: keep consuming ElevenLabs after ffplay dies (credits
+      // already spent) so the replay file is complete. Hard-capped at 90s from
+      // player-kill (not stream start).
+      const DRAIN_CAP_MS = 90_000;
+      let streamDone = false;
+      let playerClosed = false;
+      let replaySaved = false;
+      let drainDeadline: number | null = null;
+      // Set before we kill the player ourselves, so a close after EOF still
+      // reports the stop instead of a clean finish.
+      let forcedCode: number | null = null;
+      // Holder object: the resolver is assigned inside the close callback, which
+      // TS flow analysis can't see — a plain let narrows to never at the call.
+      const drain: { done: (() => void) | null } = { done: null };
+
+      const saveAndStampReplay = () => {
+        if (replaySaved || replayChunks.length === 0) return;
+        replaySaved = true;
+        if (replayMeta) {
+          replayMeta.playbackRate = tempoRate;
+          if (captioned) replayMeta.alignment = toTuples(getWords!());
+        }
+        const filename = saveReplayFile(replayChunks, queueFile, replayMeta);
+        // B2: stamp into live or endedAt now-playing (CAS on sessionId+startedAt).
+        if (filename && sessionId) {
+          stampReplayFileCas(sessionId, startedAt, filename);
+        }
+      };
+
+      let settled = false;
+      const stopHealer = startSuspendHealer(child);
+      const settle = (code: number) => {
+        if (settled) return;
+        settled = true;
+        stopHealer();
+        if (playerRef.current === child) playerRef.current = null;
+        cleanup();
+        // The queue file being played is still in queue/ here — the daemon moves
+        // it to played/ only after this promise resolves — so exclude it from the
+        // recompute scan, or it would re-derive a phantom hand for itself.
+        endSessionPlayback(ctx, basename(queueFile));
+        resolve(code);
+      };
+
+      // Missing ffplay → spawn "error" (close never fires): resolve instead
+      // of wedging drainQueue. stdin "error" swallows EPIPE when playback is
+      // killed mid-stream, which would otherwise crash the watcher.
+      child.on("error", (err) => {
+        // A spawned player (pid set) whose signal failed is still alive:
+        // close settles it, or the lock is freed under it (#157).
+        if (child.pid !== undefined) {
+          log("audio", `ffplay error: ${err.message}`);
+          return;
+        }
+        log("audio", `ffplay spawn error: ${err.message}`);
+        playerClosed = true;
+        settle(1);
+      });
+      child.stdin?.on("error", () => {});
+
+      child.on("close", (code) => {
+        playerClosed = true;
+        if (streamDone) {
+          // Normal path: stream already finished (and usually already saved).
+          saveAndStampReplay();
+          settle(forcedCode ?? code ?? 0);
+          return;
+        }
+        // Early stop (stop button / handoff): settle now — the caller's finally
+        // releases the lock right after resolve, in the correct order (old state
+        // published first). A detached drain keeps filling replayChunks and
+        // saves on completion/cap. Exit code 130 = stopped, never "success"
+        // (SIGTERM yields code null; ?? 0 would read as a clean finish).
+        drainDeadline = Date.now() + DRAIN_CAP_MS;
+        pendingDrain = new Promise<void>((r) => {
+          drain.done = r;
+        });
+        settle(130);
+      });
+      // From here on only the close (or error) handler settles (#157).
+      spawned = child;
+
+      // A failed bookkeeping write stops the Mac player but keeps the paid
+      // stream: the early-stop drain below still saves the replay (#157).
+      try {
+        writePidFiles(child.pid);
+        writeFileSync(PLAYBACK_FILE_REF, queueFile);
+        writeFileSync(AUDIO_REF, "streaming");
+      } catch (err: any) {
+        log("audio", `Playback bookkeeping failed, stopping player: ${err?.message ?? err}`);
+        forcedCode = 130;
         child.kill("SIGTERM");
-      } else {
-        // Drain blew up after early stop — still persist what we buffered.
-        saveAndStampReplay();
       }
-    } finally {
-      drain.done?.();
-    }
+
+      try {
+        for await (const chunk of audioStream) {
+          replayChunks.push(chunk);
+          if (!playerClosed && child.stdin && !child.stdin.destroyed) {
+            child.stdin.write(chunk);
+          }
+          if (!playerClosed) pushAlignment();
+          // Detached drain after player-kill — stop at the hard cap.
+          if (playerClosed && drainDeadline != null && Date.now() >= drainDeadline) {
+            log("audio", "Early-stop drain hit 90s cap — saving what we have");
+            break;
+          }
+        }
+        streamDone = true;
+        if (!playerClosed) {
+          child.stdin?.end();
+          // Network stream finishes well ahead of realtime playback — flush the
+          // full alignment now so the panel has every word before audio drains.
+          pushAlignment(true);
+          // Full audio is in hand while ffplay is still playing — save + stamp
+          // so a mid-playback handoff already has replayFile on the record.
+          saveAndStampReplay();
+        } else {
+          // Player died first: this is the detached drain completing (or capped).
+          saveAndStampReplay();
+        }
+      } catch (err: any) {
+        log("audio", `Stream pipe error: ${err?.message ?? err}`);
+        streamDone = true;
+        if (!playerClosed) {
+          forcedCode = 1;
+          child.kill("SIGTERM");
+        } else {
+          // Drain blew up after early stop — still persist what we buffered.
+          saveAndStampReplay();
+        }
+      } finally {
+        drain.done?.();
+      }
+    })().catch((err: any) => {
+      log("audio", `playStreamBuffer failed: ${err?.message ?? err}`);
+      if (spawned) {
+        // Mac sink: the close handler settles and resolves. Resolving here
+        // would let the caller free the lock under a live player.
+        if (spawned.exitCode === null && spawned.signalCode === null) spawned.kill("SIGTERM");
+        return;
+      }
+      if (sink === "none") {
+        // Phone sink: end this grant's frame, as its own error paths do.
+        try {
+          if (activePhoneGrantId() === grantId) clearNowPlaying();
+          endSessionPlayback(ctx, grantId);
+        } catch {}
+      }
+      resolve(1);
+    });
   });
 }
