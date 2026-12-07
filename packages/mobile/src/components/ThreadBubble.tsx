@@ -25,7 +25,7 @@ interface ThreadBubbleProps {
 }
 
 const CHIP_CLASS =
-  "mt-2 inline-flex items-center gap-1.5 rounded-full border border-line-strong bg-surface py-1 pl-2 pr-2.5 text-[12px] font-semibold text-fg transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [&_svg]:size-3.5";
+  "mt-2 inline-flex items-center gap-1.5 rounded-full border border-line-strong bg-surface py-1 pl-2 pr-2.5 text-[12px] font-semibold text-fg transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [&_svg]:size-3.5 [&_svg]:fill-current";
 
 export function ThreadBubble({
   item,
