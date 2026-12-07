@@ -110,21 +110,11 @@ class RoomMediaService : MediaLibraryService() {
                 CommandButton.Builder(CommandButton.ICON_UNDEFINED).setDisplayName(name).setCustomIconResId(icon)
                     .setSessionCommand(SessionCommand(action, Bundle.EMPTY)).build()
             }).build()
+        player.addListener(EndOfItemMessages(player, ::itemEnded))
         player.addListener(object : Player.Listener {
-            override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
-                pausedAtEnd = null
-                if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) ackFinished(old.mediaItem)
-            }
-            // Every item but the last pauses here instead of advancing; the last also reaches STATE_ENDED.
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
-                    pausedAtEnd = player.currentMediaItem?.mediaId
-                    ackFinished(player.currentMediaItem)
-                } else if (playWhenReady) pausedAtEnd = null // a Pause sent while already paused keeps it
-            }
-            override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED) ackFinished(player.currentMediaItem)
-            }
+            override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) { pausedAtEnd = null }
+            // A Pause sent while already paused keeps the end mark.
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { if (playWhenReady) pausedAtEnd = null }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { pausedAtEnd = null; applySpeed() }
         })
         ConnectionPrefs.prefs(this).registerOnSharedPreferenceChangeListener(speedListener)
@@ -294,8 +284,15 @@ class RoomMediaService : MediaLibraryService() {
         val live = selectedLive && id?.startsWith("request:") == true
         player.setPlaybackSpeed(carPlaybackRate(ConnectionPrefs.speed(this), clip, live, slower))
     }
-    private fun ackFinished(item: MediaItem?) {
-        val id = item?.mediaId ?: return
+    /**
+     * A playlist entry reached its end (#143). The ID rides on the message, so a Pause or Queue pick
+     * racing the end can't drop the ack; the end mark goes only on the entry that is still current.
+     */
+    private fun itemEnded(id: String) {
+        if (player.currentMediaItem?.mediaId == id) pausedAtEnd = id
+        ackFinished(id)
+    }
+    private fun ackFinished(id: String) {
         val file = if (id.startsWith("replay:")) id.removePrefix("replay:")
         else if (id == "request:${selection?.id}") selectedFile ?: return else return
         val np = feed?.snapshots?.value?.nowPlaying
@@ -394,5 +391,26 @@ class RoomMediaService : MediaLibraryService() {
                 SessionResult(SessionResult.RESULT_SUCCESS)
             } catch (_: Exception) { SessionResult(SessionError.ERROR_IO) }
         }
+    }
+}
+
+/**
+ * One PlayerMessage per playlist entry at its end of source, delivered on the app looper with the
+ * entry's media ID. Armed on timeline change, once per window uid, so it covers the request: item
+ * MediaSession installs and every replay select() appends; kept after delivery so a replay re-fires.
+ */
+@UnstableApi
+internal class EndOfItemMessages(private val player: ExoPlayer, private val onEnd: (String) -> Unit) : Player.Listener {
+    private val armed = mutableSetOf<Any>()
+    override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+        val window = Timeline.Window()
+        val uids = (0 until timeline.windowCount).map { i ->
+            timeline.getWindow(i, window).uid.also { uid ->
+                if (armed.add(uid)) player.createMessage { _, id -> onEnd(id as String) }
+                    .setPosition(i, C.TIME_END_OF_SOURCE).setPayload(window.mediaItem.mediaId)
+                    .setLooper(player.applicationLooper).setDeleteAfterDelivery(false).send()
+            }
+        }
+        armed.retainAll(uids.toSet())
     }
 }
