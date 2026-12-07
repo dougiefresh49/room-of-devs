@@ -92,6 +92,25 @@ LIMIT 2;`;
   }
 }
 
+/**
+ * True when the session belongs to a T3 thread that another thread started as
+ * its subagent, whatever the thread's status: a settled subagent is still not
+ * a session of its own (#167). Best-effort: unknown is false.
+ */
+export function isT3SubagentSession(sessionId: string): boolean {
+  const store = t3Store();
+  if (!UUID_RE.test(sessionId) || !store) return false;
+  const sql = `${store.cte}
+SELECT 1 FROM s JOIN t ON t.thread_id = s.thread_id
+WHERE s.sid='${sessionId}' AND t.relation = 'subagent'
+LIMIT 1;`;
+  try {
+    return (queryT3(store.db, sql) ?? []).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /** The T3 thread behind a done (settled/archived/deleted) session. */
 export interface T3DoneThread {
   threadId: string;

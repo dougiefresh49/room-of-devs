@@ -3,7 +3,7 @@ import { join, dirname } from "path";
 import { homedir } from "os";
 import { fileURLToPath } from "url";
 import { spawnSync } from "child_process";
-import { t3ThreadLabels } from "./t3-thread-state.js";
+import { isT3SubagentSession } from "./t3-thread-state.js";
 import * as v from "valibot";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -428,9 +428,7 @@ export function getActiveSessions(): SessionInfo[] {
  * Unknown (no registry entry, ps or sqlite failed) is false.
  */
 export function isNestedSession(sessionId: string): boolean {
-  return (
-    hasSessionAncestor(sessionId) || t3ThreadLabels([sessionId]).get(sessionId)?.subagent === true
-  );
+  return hasSessionAncestor(sessionId) || isT3SubagentSession(sessionId);
 }
 
 function hasSessionAncestor(sessionId: string): boolean {
@@ -453,13 +451,14 @@ function hasSessionAncestor(sessionId: string): boolean {
   }
   // A registry file outlives a crashed session, and its pid can be reused by
   // the T3 app or a tmux server: an ancestor counts only while it is the
-  // process its registry file recorded.
+  // process its registry file recorded. No procStart (an older Claude) can't
+  // prove that, so it doesn't count.
   let pid = procs.get(self.pid)?.ppid;
   for (let depth = 0; pid && pid > 1 && depth < 64; depth++) {
     const proc = procs.get(pid);
     if (!proc) return false;
     const entry = others.get(pid);
-    if (entry && (!entry.procStart || squash(entry.procStart) === proc.started)) return true;
+    if (entry?.procStart && squash(entry.procStart) === proc.started) return true;
     pid = proc.ppid;
   }
   return false;
