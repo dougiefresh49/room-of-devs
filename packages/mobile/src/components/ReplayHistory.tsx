@@ -89,8 +89,8 @@ export function ReplayHistory({
                     className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-lg bg-surface-strong text-xs font-semibold text-fg-muted"
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline gap-2">
-                      <span className="flex min-w-0 items-center gap-1.5 self-center">
+                    <div className="flex items-center gap-2">
+                      <span className="flex min-w-0 items-center gap-1.5">
                         <ProjectChip project={agent?.project} />
                         <span className="truncate text-[13px] font-semibold">{name}</span>
                       </span>

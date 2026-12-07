@@ -19,13 +19,15 @@ export function ProjectChip({ project, className }: ProjectChipProps) {
   if (!name) return null;
   const hue = `var(--project-${projectHue(name)})`;
   const style: CSSProperties = {
-    color: hue,
+    // Text mixed toward --room-text so every hue clears 4.5:1 at this size
+    // (tokens.css, audit U-8); the wash keeps the pure T3 hue.
+    color: `color-mix(in oklab, ${hue} 60%, var(--room-text))`,
     backgroundColor: `color-mix(in oklab, ${hue} 15%, transparent)`,
   };
   return (
     <span
       className={cn(
-        "inline-flex w-[22px] shrink-0 items-center justify-center rounded-[3px] py-[3px] font-[family-name:var(--rig-mono)] text-[10px] font-semibold leading-none tracking-normal",
+        "inline-flex w-[24px] shrink-0 items-center justify-center rounded-[3px] py-[3px] font-[family-name:var(--rig-mono)] text-[11px] font-semibold leading-none tracking-normal",
         className,
       )}
       style={style}
