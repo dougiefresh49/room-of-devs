@@ -80,20 +80,28 @@ LIMIT 2;`;
   }
 }
 
+/** The T3 thread behind a done (settled/archived/deleted) session. */
+export interface T3DoneThread {
+  threadId: string;
+  title: string;
+}
+
 /**
  * Of the given Claude sessionIds, the ones whose T3 thread the owner is done
- * with (explicitly settled, archived, or deleted). Sessions with no T3 thread
- * row are NOT returned — absence means unknown, not done. Best-effort: any
- * sqlite failure returns the empty set (the inactivity TTL still governs).
+ * with (explicitly settled, archived, or deleted), each with that thread's id
+ * and title (the newest thread id when a session has several). Sessions with
+ * no T3 thread row are NOT returned — absence means unknown, not done.
+ * Best-effort: any sqlite failure returns an empty map (the inactivity TTL
+ * still governs).
  */
-export function t3DoneSessionIds(sessionIds: string[]): Set<string> {
-  const done = new Set<string>();
+export function t3DoneSessionIds(sessionIds: string[]): Map<string, T3DoneThread> {
+  const done = new Map<string, T3DoneThread>();
   const ids = sessionIds.filter((s) => UUID_RE.test(s));
   const store = t3Store();
   if (ids.length === 0 || !store) return done;
   const inList = ids.map((s) => `'${s}'`).join(",");
   const sql = `${store.cte}
-SELECT s.sid
+SELECT s.sid, json_object('threadId', MAX(t.thread_id), 'title', t.title)
 FROM s JOIN t ON t.thread_id = s.thread_id
 WHERE s.sid IN (${inList})
 GROUP BY 1
@@ -101,11 +109,45 @@ HAVING SUM(CASE WHEN t.settled='settled'
                   OR t.archived_at IS NOT NULL
                   OR t.deleted_at IS NOT NULL THEN 0 ELSE 1 END) = 0;`;
   try {
-    for (const s of queryT3(store.db, sql) ?? []) done.add(s);
+    for (const line of queryT3(store.db, sql, ["-separator", "\t"]) ?? []) {
+      const tab = line.indexOf("\t");
+      if (tab < 0) continue;
+      try {
+        const row = JSON.parse(line.slice(tab + 1)) as T3DoneThread;
+        if (row.threadId) done.set(line.slice(0, tab), { threadId: row.threadId, title: row.title ?? "" });
+      } catch {
+        /* skip malformed row */
+      }
+    }
   } catch {
     /* best-effort */
   }
   return done;
+}
+
+/**
+ * Of the given T3 thread ids, the ones that exist and are active again (not
+ * settled, archived or deleted): an unsettle. Positive evidence only: a
+ * missing row or a sqlite failure leaves the thread out.
+ */
+export function t3ActiveThreadIds(threadIds: string[]): Set<string> {
+  const active = new Set<string>();
+  const ids = threadIds.filter((t) => /^[A-Za-z0-9_-]{1,128}$/.test(t));
+  const store = t3Store();
+  if (ids.length === 0 || !store) return active;
+  const inList = ids.map((t) => `'${t}'`).join(",");
+  const sql = `${store.cte}
+SELECT thread_id FROM t
+WHERE thread_id IN (${inList})
+  AND deleted_at IS NULL
+  AND archived_at IS NULL
+  AND settled IS NOT 'settled';`;
+  try {
+    for (const id of queryT3(store.db, sql) ?? []) active.add(id);
+  } catch {
+    /* best-effort */
+  }
+  return active;
 }
 
 export interface T3ThreadLabel {

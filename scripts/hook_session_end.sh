@@ -50,8 +50,10 @@ fi
 # idle while the thread stays open/resumable — keep the room card (the
 # daemon's reaper prunes it after the sdk inactivity TTL). Exception: T3's
 # Settle button also stops the session; a settled/archived/deleted thread in
-# T3's local store means the owner is done → clean now. (Settle emits no
-# harness-visible signal — reason=other either way — so we read T3's db.)
+# T3's local store means the owner is done. (Settle emits no harness-visible
+# signal — reason=other either way — so we read T3's db.) The daemon's reaper
+# cleans a settled card and records it so an unsettle can bring it back
+# (tts-server/src/reaper.ts), so this hook leaves the card alone.
 if [ -f "$STATE_DIR/$SESSION_ID.json" ]; then
     VERDICT=$(STATE_FILE="$STATE_DIR/$SESSION_ID.json" SESSION_ID="$SESSION_ID" python3 - <<'PY' 2>/dev/null || echo cleanup
 import json, os, sqlite3
@@ -109,7 +111,12 @@ PY
         exit 0
     fi
     if [ "$VERDICT" = "settled" ]; then
-        log "T3 thread settled — cleaning card for $SESSION_ID (reason=$REASON)"
+        # The turn that settled the thread can end without a Stop hook (#102).
+        # Run the Stop ingest now: its per-session dedup hash (locked) skips a
+        # turn Stop already queued, and it honors the listening flag.
+        log "T3 thread settled: ingesting final turn, leaving card to the reaper ($SESSION_ID, reason=$REASON)"
+        printf '%s' "$PAYLOAD" | bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/hook_stop.sh" >/dev/null 2>&1 || true
+        exit 0
     fi
 fi
 

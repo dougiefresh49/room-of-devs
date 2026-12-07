@@ -1,0 +1,69 @@
+import { log } from "./logger.js";
+import { isPidAlive, registryPidBySessionId } from "./session-catalog.js";
+import {
+  cleanupSession,
+  isSdkCard,
+  listStateSessionIds,
+  sessionCard,
+  sessionStateAgeMs,
+  SDK_CARD_TTL_MS,
+} from "./state.js";
+import { recordSettledSession, restoreUnsettledT3Cards } from "./t3-settled.js";
+import { t3DoneSessionIds } from "./t3-thread-state.js";
+
+// Room-card reaper: Terminal.app quit can skip SessionEnd. Two consecutive
+// dead-pid passes required; cards younger than 2 min are never reaped (team.sh
+// bind can take ~90s). Side-effectful — NOT inside buildSnapshot().
+const REAPER_MIN_AGE_MS = 2 * 60_000;
+
+/** One reaper pass. `misses` carries the dead-pid strike count between passes. */
+export function reapRoomCards(misses: Map<string, number>): void {
+  // Unsettled T3 threads get their card back first, so this pass sees it.
+  restoreUnsettledT3Cards();
+  const pids = registryPidBySessionId();
+  const allSids = listStateSessionIds();
+  // T3 Settle/archive/delete is the explicit "done with this thread" signal
+  // sdk sessions never deliver via hooks — read it from T3's own store.
+  const t3Done = t3DoneSessionIds(allSids.filter(isSdkCard));
+  for (const sid of allSids) {
+    const done = t3Done.get(sid);
+    if (done) {
+      misses.delete(sid);
+      // A raised hand is an update the owner hasn't heard (often the turn
+      // that settled the thread). Keep the card until it plays, is
+      // dismissed, or ages out of the queue.
+      const state = sessionCard(sid)?.state;
+      if (state === "hand_raised" || state === "speaking") continue;
+      log("server", `Reaping settled T3 card ${sid.slice(0, 12)}`);
+      recordSettledSession(sid, done);
+      cleanupSession(sid);
+      continue;
+    }
+    const age = sessionStateAgeMs(sid);
+    if (age != null && age < REAPER_MIN_AGE_MS) {
+      misses.delete(sid);
+      continue;
+    }
+    const pid = pids.get(sid);
+    const alive = pid != null && isPidAlive(pid);
+    if (alive) {
+      misses.delete(sid);
+      continue;
+    }
+    // SDK-harness (T3) sessions: dead pid is the app's normal idle teardown,
+    // not a closed thread — keep the card until the inactivity TTL.
+    if (isSdkCard(sid) && age != null && age < SDK_CARD_TTL_MS) {
+      misses.delete(sid);
+      continue;
+    }
+    const strikes = (misses.get(sid) ?? 0) + 1;
+    misses.set(sid, strikes);
+    if (strikes < 2) continue;
+    misses.delete(sid);
+    log("server", `Reaping stale card ${sid.slice(0, 12)} (pid ${pid ?? "gone"})`);
+    cleanupSession(sid);
+  }
+  for (const sid of [...misses.keys()]) {
+    if (!listStateSessionIds().includes(sid)) misses.delete(sid);
+  }
+}

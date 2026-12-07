@@ -1,4 +1,15 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync } from "fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "fs";
 import { join } from "path";
 import { createHash } from "crypto";
 import { spawnSync } from "child_process";
@@ -55,19 +66,55 @@ function extractAssistantText(transcriptPath: string): string | null {
   return null;
 }
 
+// Exclusive lock (O_EXCL file) around the dedup compare-and-write. The Stop
+// hook and a settled T3 thread's SessionEnd can ingest the same turn at the
+// same moment; without it both read the old hash and both queue (#102).
+// A lock older than 10s is a crashed ingest's leftover and is taken over.
+function lockDedup(lockPath: string): (() => void) | null {
+  const deadline = Date.now() + 3000;
+  const nap = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    try {
+      closeSync(openSync(lockPath, "wx"));
+      return () => {
+        try {
+          unlinkSync(lockPath);
+        } catch {}
+      };
+    } catch (err: any) {
+      if (err?.code !== "EEXIST") return null;
+    }
+    try {
+      if (Date.now() - statSync(lockPath).mtimeMs > 10_000) unlinkSync(lockPath);
+    } catch {}
+    if (Date.now() > deadline) return null;
+    Atomics.wait(nap, 0, 0, 50);
+  }
+}
+
 // Keyed by session so two sessions finishing with the same text ("Done.")
 // don't dedup across each other.
 function isDuplicate(text: string, shortSession: string): boolean {
   const dedupFile = join(TTS_DIR, `.last_cc_hash_${shortSession}`);
   const hash = createHash("md5").update(text).digest("hex").slice(0, 12);
+  const unlock = lockDedup(`${dedupFile}.lock`);
+  // Fail closed: no lock means another ingest may be queueing this turn.
+  if (!unlock) {
+    log("ingest", `Dedup lock busy for ${shortSession}, skipping`);
+    return true;
+  }
   try {
-    if (existsSync(dedupFile)) {
-      const last = readFileSync(dedupFile, "utf-8").trim();
-      if (last === hash) return true;
-    }
-  } catch {}
-  writeFileSync(dedupFile, hash);
-  return false;
+    try {
+      if (existsSync(dedupFile)) {
+        const last = readFileSync(dedupFile, "utf-8").trim();
+        if (last === hash) return true;
+      }
+    } catch {}
+    writeFileSync(dedupFile, hash);
+    return false;
+  } finally {
+    unlock();
+  }
 }
 
 function isHandRaised(sessionId: string): boolean {

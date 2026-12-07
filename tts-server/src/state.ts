@@ -96,6 +96,20 @@ function removeSessionVoice(sessionId: string): void {
   }
 }
 
+/** Put back a session's voice binding, unless it already has one. */
+export function restoreSessionVoice(sessionId: string, voiceId: string): void {
+  try {
+    const data = existsSync(SESSION_VOICES_PATH)
+      ? (JSON.parse(readFileSync(SESSION_VOICES_PATH, "utf-8")) as Record<string, unknown>)
+      : {};
+    if (!data || typeof data !== "object" || data[sessionId]) return;
+    data[sessionId] = voiceId;
+    atomicWriteJson(SESSION_VOICES_PATH, data);
+  } catch {
+    /* ignore */
+  }
+}
+
 // Does this session have any pending Claude Code queue file? Scope is CC items
 // only (`*-cc-<shortSession>.json`); Cursor/manual enqueues never raise hands.
 // `excludeFile` skips the item currently being played — the daemon moves it to
@@ -129,7 +143,7 @@ function deriveState(sessionId: string, excludeFile?: string): SessionState {
 export function setSessionState(
   sessionId: string,
   state: SessionState,
-  opts?: { name?: string },
+  opts?: { name?: string; sdk?: boolean },
 ): void {
   if (!sessionId) return;
   try {
@@ -143,7 +157,7 @@ export function setSessionState(
     const info = getActiveSessions().find((s) => s.sessionId === sessionId);
     const name = opts?.name ?? info?.name ?? existing?.name ?? sessionId.slice(0, 12);
     // Sticky: the registry file vanishes on teardown, so carry the flag forward.
-    const sdk = existing?.sdk === true || isSdkEntrypoint(info?.entrypoint);
+    const sdk = opts?.sdk === true || existing?.sdk === true || isSdkEntrypoint(info?.entrypoint);
 
     const data: StateFile = { sessionId, name, state, raisedAt, updatedAt: now };
     if (sdk) data.sdk = true;
@@ -200,6 +214,21 @@ export function purgeSessionQueue(sessionId: string): number {
   } catch {}
   if (moved) log("state", `Purged ${moved} queued item(s) for ${shortSession}`);
   return moved;
+}
+
+/** The card's name and state, or null when the session has no card. */
+export function sessionCard(sessionId: string): { name: string; state: SessionState } | null {
+  const card = readState(sessionId);
+  return card ? { name: card.name, state: card.state } : null;
+}
+
+/**
+ * Bring back an sdk (T3) card cleaned at settle, now that its thread is
+ * active again: hand_raised when its queue still holds items, else idle.
+ */
+export function restoreSdkCard(sessionId: string, name: string): void {
+  if (!sessionId) return;
+  setSessionState(sessionId, deriveState(sessionId), { name, sdk: true });
 }
 
 // Drop a session's room card immediately (used by panel end-session; startup
