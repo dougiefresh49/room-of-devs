@@ -1,4 +1,4 @@
-import { closeSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs";
+import { closeSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "fs";
 import { log } from "./logger.js";
 
 // Locked read-change-write of a JSON map file (#144). Writers of a shared map
@@ -10,7 +10,7 @@ import { log } from "./logger.js";
 
 const LOCK_WAIT_MS = 2000; // give up after this; never stall the daemon long
 const LOCK_RETRY_MS = 15;
-const LOCK_STALE_MS = 5000; // writers hold the lock for milliseconds; older = crashed
+const LOCK_STALE_MS = 5000; // a lock with no pid written after this long is orphaned
 
 const sleepCell = new Int32Array(new SharedArrayBuffer(4));
 function sleepSync(ms: number): void {
@@ -23,34 +23,72 @@ export function atomicWriteJson(path: string, data: unknown): void {
   renameSync(tmp, path);
 }
 
+function lockPid(lockPath: string): number {
+  try {
+    return parseInt(readFileSync(lockPath, "utf-8").trim(), 10) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+// The holder's pid no longer runs, or it never wrote one in LOCK_STALE_MS.
+// A paused but live holder keeps its lock: breaking it on age alone would let
+// the holder rename its stale snapshot over a newer write.
+function holderGone(lockPath: string): boolean {
+  const mtimeMs = lstatSync(lockPath).mtimeMs;
+  const pid = lockPid(lockPath);
+  if (pid > 0) {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (err: any) {
+      return err?.code === "ESRCH";
+    }
+  }
+  return Date.now() - mtimeMs > LOCK_STALE_MS;
+}
+
 function acquire(lockPath: string): void {
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
+    let fd: number | null = null;
     try {
-      const fd = openSync(lockPath, "wx");
-      try {
-        writeFileSync(fd, String(process.pid));
-      } finally {
-        closeSync(fd);
-      }
-      return;
+      fd = openSync(lockPath, "wx");
     } catch (err: any) {
       if (err?.code !== "EEXIST") throw err;
     }
+    if (fd !== null) {
+      try {
+        writeFileSync(fd, String(process.pid));
+      } catch (err) {
+        closeSync(fd);
+        unlinkSync(lockPath);
+        throw err;
+      }
+      closeSync(fd);
+      return;
+    }
     try {
-      if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) {
+      if (holderGone(lockPath)) {
         unlinkSync(lockPath);
         continue;
       }
     } catch (err: any) {
-      if (err?.code === "ENOENT") continue; // released between our open and stat
-      throw err;
+      if (err?.code !== "ENOENT") throw err; // ENOENT: released between our open and check
     }
     if (Date.now() >= deadline) {
       throw new Error(`${lockPath} held for over ${LOCK_WAIT_MS}ms`);
     }
     sleepSync(LOCK_RETRY_MS);
   }
+}
+
+// Only our own lock: if it was broken and retaken, it is someone else's.
+function release(lockPath: string): void {
+  if (lockPid(lockPath) !== process.pid) return;
+  try {
+    unlinkSync(lockPath);
+  } catch {}
 }
 
 /**
@@ -89,8 +127,6 @@ export function updateJsonFile(
     atomicWriteJson(path, data);
     return true;
   } finally {
-    try {
-      unlinkSync(lockPath);
-    } catch {}
+    release(lockPath);
   }
 }

@@ -18,11 +18,38 @@ import time
 
 LOCK_WAIT_S = 2.0  # give up after this; hooks are on the user's path
 LOCK_RETRY_S = 0.015
-LOCK_STALE_S = 5.0  # writers hold the lock for milliseconds; older = crashed
+LOCK_STALE_S = 5.0  # a lock with no pid written after this long is orphaned
 
 
 class LockTimeout(Exception):
     pass
+
+
+def _lock_pid(lock_path):
+    try:
+        with open(lock_path, encoding="utf-8") as fh:
+            return int(fh.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+def _holder_gone(lock_path):
+    """The holder's pid no longer runs, or it never wrote one in LOCK_STALE_S.
+
+    A paused but live holder keeps its lock: breaking it on age alone would
+    let the holder rename its stale snapshot over a newer write.
+    """
+    mtime = os.lstat(lock_path).st_mtime
+    pid = _lock_pid(lock_path)
+    if pid > 0:
+        try:
+            os.kill(pid, 0)
+            return False
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+    return time.time() - mtime > LOCK_STALE_S
 
 
 def _acquire(lock_path):
@@ -32,18 +59,33 @@ def _acquire(lock_path):
             fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
         except FileExistsError:
             try:
-                if time.time() - os.stat(lock_path).st_mtime > LOCK_STALE_S:
+                if _holder_gone(lock_path):
                     os.unlink(lock_path)
                     continue
             except FileNotFoundError:
-                continue  # released between our open and stat
+                pass  # released between our open and check; retry
             if time.monotonic() >= deadline:
                 raise LockTimeout(f"{lock_path} held for over {LOCK_WAIT_S}s")
             time.sleep(LOCK_RETRY_S)
             continue
-        with os.fdopen(fd, "w") as fh:
-            fh.write(str(os.getpid()))
+        try:
+            os.write(fd, str(os.getpid()).encode())
+        except BaseException:
+            os.close(fd)
+            os.unlink(lock_path)
+            raise
+        os.close(fd)
         return
+
+
+def _release(lock_path):
+    # Only our own lock: if it was broken and retaken, it is someone else's.
+    if _lock_pid(lock_path) != os.getpid():
+        return
+    try:
+        os.unlink(lock_path)
+    except FileNotFoundError:
+        pass
 
 
 def update_json_map(path, mutate, reset_corrupt=False):
@@ -76,7 +118,4 @@ def update_json_map(path, mutate, reset_corrupt=False):
         os.replace(tmp, path)
         return True
     finally:
-        try:
-            os.unlink(lock_path)
-        except FileNotFoundError:
-            pass
+        _release(lock_path)

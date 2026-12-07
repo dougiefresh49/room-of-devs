@@ -160,25 +160,13 @@ except FileNotFoundError:
 except OSError:
     pass
 
-# Drop voice binding, under the map's lock (#144)
-def drop_voice(voices):
-    if sid not in voices:
-        return False
-    del voices[sid]
-    return True
-
-try:
-    update_json_map(voices_path, drop_voice)
-except Exception:
-    pass
-
 # Drop team_map entry only if its tmux session is gone
 if os.path.isfile(team_path):
     try:
         with open(team_path, encoding="utf-8") as fh:
             team = json.load(fh)
         if not isinstance(team, dict):
-            raise SystemExit(0)
+            team = {}
         changed = False
         for persona, entry in list(team.items()):
             if not isinstance(entry, dict) or entry.get("sessionId") != sid:
@@ -198,6 +186,19 @@ if os.path.isfile(team_path):
             atomic_write(team_path, team)
     except (OSError, json.JSONDecodeError):
         pass
+
+# Drop voice binding last: its lock wait (up to 2 s, #144) can run past the
+# hook's budget, and the cleanup above must not wait behind it.
+def drop_voice(voices):
+    if sid not in voices:
+        return False
+    del voices[sid]
+    return True
+
+try:
+    update_json_map(voices_path, drop_voice)
+except Exception:
+    pass
 PY
 
 log "Cleaned session $SESSION_ID (reason=$REASON)"

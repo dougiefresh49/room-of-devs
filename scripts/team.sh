@@ -259,8 +259,12 @@ PY
 )" || VOICE_ID=""
 
 if [ -n "$VOICE_ID" ]; then
-    "$SCRIPTS_DIR/set_session_voice.sh" "$SESSION_ID" "$VOICE_ID"
-    log "Assigned voice $VOICE_ID to $SESSION_ID"
+    # A busy voice lock must not abort the spawn: tmux is already up (#144).
+    if "$SCRIPTS_DIR/set_session_voice.sh" "$SESSION_ID" "$VOICE_ID"; then
+        log "Assigned voice $VOICE_ID to $SESSION_ID"
+    else
+        log "Could not assign voice $VOICE_ID to $SESSION_ID; it uses the project default"
+    fi
 fi
 
 # Seed the room card now — the session's first hook is otherwise the only
