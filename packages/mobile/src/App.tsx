@@ -276,7 +276,13 @@ export function App() {
     setLatest(sessionId, true);
     const fail = () => {
       refreshReplays(); // a refusal may mean a clip landed that the list hasn't seen
-      audioController.announce("Couldn't play the latest message");
+      // The daemon explains a refusal the owner can act on (a failed play to
+      // clear) with a notice; the generic toast fires only without one.
+      window.setTimeout(() => {
+        const n = audioController.getNotice();
+        if (n && Date.now() - n.at < 3000) return;
+        audioController.announce("Couldn't play the latest message");
+      }, 500);
     };
     requestWithTimeout({ type: "play_settled_latest", sessionId, output: prefs.output })
       .then((r) => {
