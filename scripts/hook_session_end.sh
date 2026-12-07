@@ -64,14 +64,15 @@ import json, os, sqlite3
 
 try:
     sdk = json.load(open(os.environ["STATE_FILE"], encoding="utf-8")).get("sdk") is True
-except FileNotFoundError:
+except Exception:
+    sdk = False
+if not sdk:
+    # Reaped already, or recreated without the flag by a late write.
     try:
         record = json.load(open(os.environ["SETTLED_RECORD"], encoding="utf-8"))
         sdk = isinstance(record, dict) and os.environ["SESSION_ID"] in record
     except Exception:
-        sdk = False
-except Exception:
-    sdk = False
+        pass
 if not sdk:
     print("cleanup")
     raise SystemExit(0)
@@ -126,6 +127,33 @@ PY
         # completed in the last 10 minutes, its per-turn claim skips a turn
         # Stop already queued, and it honors the listening flag.
         log "T3 thread settled: ingesting final turn, leaving card to the reaper ($SESSION_ID, reason=$REASON)"
+        if [ ! -f "$STATE_DIR/$SESSION_ID.json" ]; then
+            # The reaper got here first and dropped the voice binding: put the
+            # saved one back so a late final turn speaks as the same character.
+            SETTLED_RECORD="$SETTLED_RECORD" SESSION_VOICES="$SESSION_VOICES" SESSION_ID="$SESSION_ID" \
+                python3 - <<'PY' 2>/dev/null || true
+import json, os
+
+sid = os.environ["SESSION_ID"]
+try:
+    voice = json.load(open(os.environ["SETTLED_RECORD"], encoding="utf-8"))[sid].get("voiceId")
+except Exception:
+    voice = None
+if voice:
+    path = os.environ["SESSION_VOICES"]
+    try:
+        data = json.load(open(path, encoding="utf-8"))
+    except FileNotFoundError:
+        data = {}
+    if isinstance(data, dict) and not data.get(sid):
+        data[sid] = voice
+        tmp = f"{path}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+            fh.write("\n")
+        os.replace(tmp, path)
+PY
+        fi
         printf '%s' "$PAYLOAD" | CR_SETTLE_FINAL=1 bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/hook_stop.sh" >/dev/null 2>&1 || true
         exit 0
     fi

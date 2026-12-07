@@ -100,14 +100,17 @@ export function recordSettledSession(sessionId: string, thread: T3DoneThread): b
     const effective = resolveEffectiveVoices([sessionId], projects).get(sessionId)?.voiceId;
     const now = Date.now();
     const map = unexpired(raw, now);
+    // Reaped twice (a late final turn raised the card again): keep the
+    // identity saved the first time, which the first cleanup already erased.
+    const prior = map[sessionId]?.threadId === thread.threadId ? map[sessionId] : undefined;
     map[sessionId] = {
       sessionId,
       threadId: thread.threadId,
       title: thread.title,
-      name: card?.name ?? sessionId.slice(0, 12),
-      character: effective ? (getCharacter(effective)?.name ?? null) : null,
-      project: projects.get(sessionId)?.project ?? null,
-      voiceId,
+      name: prior?.name ?? card?.name ?? sessionId.slice(0, 12),
+      character: prior?.character ?? (effective ? (getCharacter(effective)?.name ?? null) : null),
+      project: prior?.project ?? projects.get(sessionId)?.project ?? null,
+      voiceId: prior?.voiceId ?? voiceId,
       cleanedAt: new Date(now).toISOString(),
       expiresAt: new Date(now + T3_SETTLED_TTL_MS).toISOString(),
     };

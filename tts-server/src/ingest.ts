@@ -95,6 +95,13 @@ function settleFinalText(transcriptPath: string, shortSession: string): string |
       } catch {
         /* no Stop has run for this session */
       }
+      // Listening toggled since the turn ended: whether the owner wanted it
+      // then is unknown, so don't speak it now.
+      try {
+        if (statSync(join(TTS_DIR, "listening.enabled")).mtimeMs >= at) return null;
+      } catch {
+        /* never toggled */
+      }
       const texts: string[] = [];
       for (const block of entry.message?.content ?? []) {
         if (typeof block === "string" && block.trim()) texts.push(block.trim());

@@ -22,6 +22,7 @@ import { isProcessing } from "./playback-locks.js";
 import { log } from "./logger.js";
 import { loadTeamMap, writeTeamMap, tmuxForSession } from "./team-map.js";
 import { clearLiveSession } from "./live-mode.js";
+import { t3DoneSessionIds } from "./t3-thread-state.js";
 
 // Room state for a single Claude Code session. One JSON file per session at
 // STATE_DIR/<sessionId>.json — separate-process writers (Stop-hook ingest,
@@ -297,6 +298,14 @@ export function seedStateOnStartup(): void {
     mkdirSync(STATE_DIR, { recursive: true });
     const live = getActiveSessions();
     const liveIds = new Set(live.map((s) => s.sessionId));
+    // Settled T3 cards go through the reaper, which records them before
+    // cleanup, so an unsettle can still bring them back (#102).
+    const settled = t3DoneSessionIds(
+      readdirSync(STATE_DIR)
+        .filter((f) => f.endsWith(".json"))
+        .map((f) => f.slice(0, -5))
+        .filter(isSdkCard),
+    );
 
     for (const f of readdirSync(STATE_DIR)) {
       if (!f.endsWith(".json")) continue;
@@ -309,6 +318,7 @@ export function seedStateOnStartup(): void {
         const age = sessionStateAgeMs(sid);
         if (isSdkCard(sid) && age != null && age < SDK_CARD_TTL_MS) continue;
         if (isSdkCard(sid) && sessionHasQueuedItems(sid.slice(0, 12))) continue;
+        if (settled.has(sid)) continue;
         try {
           unlinkSync(join(STATE_DIR, f));
           log("state", `Pruned dead session state: ${sid.slice(0, 12)}`);
