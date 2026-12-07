@@ -6,5 +6,7 @@ packages:
 allowBuilds:
   '@google/genai': false
   esbuild: true
-  node-hid: true
+  # node-hid ships its macOS prebuild in the tarball; its install script only
+  # verifies it, and once died mid-install when pnpm swapped the folder (#146).
+  node-hid: false
   protobufjs: false

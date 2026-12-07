@@ -22,10 +22,5 @@
     "@types/ws": "^8.18.1",
     "tsx": "^4.20.0",
     "typescript": "^5.8.0"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "node-hid"
-    ]
   }
 }
