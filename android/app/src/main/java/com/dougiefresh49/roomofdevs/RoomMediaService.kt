@@ -245,12 +245,14 @@ class RoomMediaService : MediaLibraryService() {
                         while (selectionVersion == version && player.currentMediaItem?.mediaId != "request:${request.id}") delay(20)
                     }
                     if (selectionVersion == version) {
-                        // Same URI, so Media3 updates the item in place (no re-prepare); only the title changes.
+                        // Same URI, so Media3 updates the item in place (no re-prepare); only the labels change,
+                        // to match replayItem: summary title, thread name as artist.
                         val index = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == "request:${request.id}" }
                         if (index != null) {
                             val item = player.getMediaItemAt(index)
                             player.replaceMediaItem(index, item.buildUpon().setMediaMetadata(
-                                item.mediaMetadata.buildUpon().setTitle(playlist.first().trackTitle(agent.title)).build(),
+                                item.mediaMetadata.buildUpon().setTitle(playlist.first().trackTitle(agent.title))
+                                    .setArtist(agent.title).setSubtitle(agent.subtitle).build(),
                             ).build())
                         }
                         player.addMediaItems(playlist.drop(1).map { replayItem(it, agent) })

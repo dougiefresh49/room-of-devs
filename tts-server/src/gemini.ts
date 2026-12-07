@@ -62,8 +62,9 @@ export interface GeminiResult {
 
 const TITLE_MAX = 40;
 // Case-sensitive on purpose: a speech line starting "Title:" is not the marker.
-// The leading class swallows markdown before it (`- `, `# `, `**`), the trailing ones after.
-const TITLE_MARKER_RE = /[\s>#*_`-]*\bTITLE\b[*_`]*\s*:[*_`]*/g;
+// The leading class swallows markdown before it (`- `, `# `, `**`, `__`), the trailing ones after.
+// Lookarounds instead of \b, since \b treats `_` as a word character.
+const TITLE_MARKER_RE = /[\s>#*_`-]*(?<![A-Za-z0-9])TITLE(?![A-Za-z0-9])[*_`]*\s*:[*_`]*/g;
 
 /** Drop `[audio tags]` and collapse whitespace: the display form of spoken text. */
 export function stripAudioTags(text: string): string {
@@ -75,7 +76,7 @@ export function stripAudioTags(text: string): string {
 
 /** Tag-free, unquoted, no trailing period, at most 40 chars (clamped at a word boundary with "…"); "" when nothing is left. */
 export function sanitizeTitle(raw: string): string {
-  let title = stripAudioTags(raw).replace(/^["'“”‘’`*_<>\s]+|["'“”‘’`*_<>.\s]+$/g, "");
+  let title = stripAudioTags(raw).replace(/^["'“”‘’`*_\s]+|["'“”‘’`*_.\s]+$/g, "");
   if (title.length <= TITLE_MAX) return title;
   const cut = title.slice(0, TITLE_MAX - 1);
   const space = cut.lastIndexOf(" ");
