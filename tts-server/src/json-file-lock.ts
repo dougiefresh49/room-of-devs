@@ -1,4 +1,12 @@
-import { closeSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "fs";
+import {
+  closeSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "fs";
 import { log } from "./logger.js";
 
 // Locked read-change-write of a JSON map file (#144). Writers of a shared map
@@ -10,7 +18,8 @@ import { log } from "./logger.js";
 
 const LOCK_WAIT_MS = 2000; // give up after this; never stall the daemon long
 const LOCK_RETRY_MS = 15;
-const LOCK_STALE_MS = 5000; // a lock with no pid written after this long is orphaned
+const LOCK_EMPTY_MS = 1000; // no pid written this long after O_EXCL create: orphaned
+const LOCK_MAX_AGE_MS = 30_000; // any lock this old: a crashed holder whose pid was reused
 
 const sleepCell = new Int32Array(new SharedArrayBuffer(4));
 function sleepSync(ms: number): void {
@@ -25,17 +34,19 @@ export function atomicWriteJson(path: string, data: unknown): void {
 
 function lockPid(lockPath: string): number {
   try {
+    if (!lstatSync(lockPath).isFile()) return 0; // never open a pipe or symlink: the read could block
     return parseInt(readFileSync(lockPath, "utf-8").trim(), 10) || 0;
   } catch {
     return 0;
   }
 }
 
-// The holder's pid no longer runs, or it never wrote one in LOCK_STALE_MS.
-// A paused but live holder keeps its lock: breaking it on age alone would let
-// the holder rename its stale snapshot over a newer write.
+// The holder's pid no longer runs, or it never wrote one in LOCK_EMPTY_MS.
+// A paused but live holder keeps its lock up to LOCK_MAX_AGE_MS: breaking it
+// sooner would let the holder rename its stale snapshot over a newer write.
 function holderGone(lockPath: string): boolean {
-  const mtimeMs = lstatSync(lockPath).mtimeMs;
+  const ageMs = Date.now() - lstatSync(lockPath).mtimeMs;
+  if (ageMs > LOCK_MAX_AGE_MS) return true;
   const pid = lockPid(lockPath);
   if (pid > 0) {
     try {
@@ -45,7 +56,7 @@ function holderGone(lockPath: string): boolean {
       return err?.code === "ESRCH";
     }
   }
-  return Date.now() - mtimeMs > LOCK_STALE_MS;
+  return ageMs > LOCK_EMPTY_MS;
 }
 
 function acquire(lockPath: string): void {

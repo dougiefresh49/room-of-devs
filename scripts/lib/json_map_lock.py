@@ -14,11 +14,13 @@ Import from a script under scripts/:
 
 import json
 import os
+import stat
 import time
 
 LOCK_WAIT_S = 2.0  # give up after this; hooks are on the user's path
 LOCK_RETRY_S = 0.015
-LOCK_STALE_S = 5.0  # a lock with no pid written after this long is orphaned
+LOCK_EMPTY_S = 1.0  # no pid written this long after O_EXCL create: orphaned
+LOCK_MAX_AGE_S = 30.0  # any lock this old: a crashed holder whose pid was reused
 
 
 class LockTimeout(Exception):
@@ -27,6 +29,8 @@ class LockTimeout(Exception):
 
 def _lock_pid(lock_path):
     try:
+        if not stat.S_ISREG(os.lstat(lock_path).st_mode):
+            return 0  # never open a pipe or symlink: the read could block
         with open(lock_path, encoding="utf-8") as fh:
             return int(fh.read().strip() or 0)
     except (OSError, ValueError):
@@ -34,12 +38,14 @@ def _lock_pid(lock_path):
 
 
 def _holder_gone(lock_path):
-    """The holder's pid no longer runs, or it never wrote one in LOCK_STALE_S.
+    """The holder's pid no longer runs, or it never wrote one in LOCK_EMPTY_S.
 
-    A paused but live holder keeps its lock: breaking it on age alone would
-    let the holder rename its stale snapshot over a newer write.
+    A paused but live holder keeps its lock up to LOCK_MAX_AGE_S: breaking it
+    sooner would let the holder rename its stale snapshot over a newer write.
     """
-    mtime = os.lstat(lock_path).st_mtime
+    age = time.time() - os.lstat(lock_path).st_mtime
+    if age > LOCK_MAX_AGE_S:
+        return True
     pid = _lock_pid(lock_path)
     if pid > 0:
         try:
@@ -49,7 +55,7 @@ def _holder_gone(lock_path):
             return True
         except PermissionError:
             return False
-    return time.time() - mtime > LOCK_STALE_S
+    return age > LOCK_EMPTY_S
 
 
 def _acquire(lock_path):
