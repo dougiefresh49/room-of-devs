@@ -417,15 +417,21 @@ function countFailedItems(): number {
 function buildSettled(agents: AgentView[]): SettledSessionView[] {
   const inRoom = new Set(agents.map((a) => a.sessionId));
   const queue = indexQueueDir();
-  return Object.values(loadSettledSessions())
-    .filter((e) => !inRoom.has(e.sessionId))
+  const entries = Object.values(loadSettledSessions()).filter((e) => !inRoom.has(e.sessionId));
+  // A record saved without a project (before #168, or when T3 couldn't say)
+  // reads it from the thread's T3 project now. sdk:false skips the
+  // active-thread label query, which a settled thread never matches.
+  const missing = entries.filter((e) => typeof e.project !== "string").map((e) => e.sessionId);
+  const derived = projectsForSessions(missing.map((sessionId) => ({ sessionId, sdk: false })));
+  return entries
     .map((e) => ({
       sessionId: e.sessionId,
       threadId: e.threadId,
       title: e.title,
       name: e.name,
       character: typeof e.character === "string" ? e.character : null,
-      project: typeof e.project === "string" ? e.project : null,
+      project:
+        typeof e.project === "string" ? e.project : (derived.get(e.sessionId)?.project ?? null),
       cleanedAt: e.cleanedAt,
       // An unheard update still waits in queue/ (#166): the card grants it.
       queued: (queue.get(e.sessionId.slice(0, 12))?.length ?? 0) > 0,
