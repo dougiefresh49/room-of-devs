@@ -24,7 +24,7 @@ import {
   isNestedSession,
 } from "./config.js";
 import { isProcessing } from "./playback-locks.js";
-import { setSessionState } from "./state.js";
+import { removeSessionState, setSessionState } from "./state.js";
 import { log } from "./logger.js";
 
 loadEnv();
@@ -219,10 +219,12 @@ if (!SESSION_ID_RE.test(rawSessionId)) {
 }
 const sessionId = rawSessionId;
 
-// A child CLI run from inside another session is that session's tooling,
-// never spoken and never a card (#167).
+// A child CLI run from inside another session, or a T3 subagent thread, is
+// that session's work: never spoken and never a card (#167). A card its first
+// hook made before T3 recorded the subagent goes now.
 if (isNestedSession(sessionId)) {
   log("ingest", `Session ${sessionId.slice(0, 12)} is nested in another session, skipping`);
+  removeSessionState(sessionId);
   process.exit(0);
 }
 
