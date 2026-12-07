@@ -20,9 +20,12 @@ class SetupActivity : Activity() {
         super.onCreate(savedInstanceState)
         val (scroll, layout) = scrollingColumn(this)
         layout.addView(TextView(this).apply { text = "Room of Devs"; textSize = 28f })
-        layout.addView(TextView(this).apply { text = "Paste your mobile URL, or share it here from Chrome. Connect Tailscale first." })
+        layout.addView(TextView(this).apply {
+            text = "Paste the room URL, for example http://<tailnet IP>:4785/, or share it here from Chrome. " +
+                "Turn Tailscale on, signed into the same Tailscale account as the Mac: the room lets in only that account's devices."
+        })
         field = EditText(this).apply {
-            hint = "Mobile URL"
+            hint = "Room URL"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             isSaveEnabled = false
@@ -123,7 +126,8 @@ class SetupActivity : Activity() {
                 }
                 status.text = "Connected: ${snapshot.agents.size} threads"
             } catch (_: Exception) {
-                status.text = "Could not connect. Check the mobile URL, Tailscale, and that the Mac is awake."
+                status.text = "Could not connect. Check the room URL, that Tailscale is on with this phone " +
+                    "signed into the same Tailscale account as the Mac, and that the Mac is awake."
             } finally { connect.isEnabled = true }
         }
     }

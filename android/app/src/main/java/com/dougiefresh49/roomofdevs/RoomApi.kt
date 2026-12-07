@@ -25,7 +25,8 @@ class RoomApi(val connection: Connection) {
         if (request.url.scheme != connection.base.scheme || request.url.host != connection.base.host || request.url.port != connection.base.port) {
             throw IOException("Room request has a different origin")
         }
-        return request.newBuilder().header("Cookie", "mobile_token=${connection.token}").build()
+        // No credential to attach: the daemon admits this phone by its Tailscale login.
+        return request
     }
     fun request(vararg path: String) = Request.Builder().url(connection.url(*path)).build()
     private suspend fun execute(request: Request, client: OkHttpClient = http): String = withContext(Dispatchers.IO) {

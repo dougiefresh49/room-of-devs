@@ -90,14 +90,14 @@ class PlaybackTest {
         assertEquals("saved.mp3", manager.tap(working).audio.await().first().file)
         assertEquals(0, grants)
     }
-    @Test fun postUsesCookieAndDoesNotRetryOrFollowRedirect() = runBlocking {
+    @Test fun postSendsNoCredentialAndDoesNotRetryOrFollowRedirect() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", server.url("/action-again")))
             val api = RoomApi(Connection.parse(server.url("/?t=testtoken").toString()))
             assertTrue(runCatching { api.action("grant", "sessionId" to "session-123", "output" to "phone") }.isFailure)
             assertEquals(1, server.requestCount)
             val request = server.takeRequest()
-            assertEquals("mobile_token=testtoken", request.getHeader("Cookie"))
+            assertNull(request.getHeader("Cookie"))
             assertEquals("/action", request.path)
             assertEquals("{\"type\":\"grant\",\"sessionId\":\"session-123\",\"output\":\"phone\"}", request.body.readUtf8())
         }

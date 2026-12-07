@@ -88,17 +88,18 @@ class SnapshotGate {
     }
 }
 
-// Never stringify credentials in diagnostics, media metadata, or artwork URIs.
-class Connection(val base: HttpUrl, val token: String) {
+/**
+ * The room's base URL. No credential: the daemon admits the phone by its Tailscale login (#191),
+ * so an old `?t=` in a pasted URL is dropped along with any other query or fragment.
+ */
+class Connection(val base: HttpUrl) {
     fun url(vararg segments: String): HttpUrl = base.newBuilder().apply { segments.forEach { addPathSegment(it) } }.build()
     override fun toString() = "Room connection"
     companion object {
         fun parse(text: String): Connection {
-            val url = text.trim().toHttpUrlOrNull() ?: error("Paste a complete http or https mobile URL")
+            val url = text.trim().toHttpUrlOrNull() ?: error("Paste a complete http or https room URL")
             require(url.username.isEmpty() && url.password.isEmpty()) { "URL user information is not supported" }
-            val token = url.queryParameter("t")?.takeIf { it.isNotBlank() && it.all { c -> c.isLetterOrDigit() || c in "_-" } }
-                ?: error("The mobile URL must include its t token")
-            return Connection(url.newBuilder().encodedPath("/").query(null).fragment(null).build(), token)
+            return Connection(url.newBuilder().encodedPath("/").query(null).fragment(null).build())
         }
     }
 }

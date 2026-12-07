@@ -26,6 +26,7 @@ import {
 import { pickerPayload } from "./session-catalog.js";
 import { log } from "./logger.js";
 import { t3BrowserAuth } from "./t3-browser-auth.js";
+import { tailnetIPv4, tailnetOwner } from "./tailscale-identity.js";
 import { transcriptThread } from "./services/transcript.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -53,6 +54,8 @@ function replayDir(): string {
 /** One http.Server per bound address (Node binds a single address each). */
 let httpServers: Server[] = [];
 let token = "";
+/** The tailnet address the room is bound to; one of the Host values it answers. */
+let boundTailnetIp: string | null = null;
 const sseUnsubs = new Set<() => void>();
 /** Live SSE response streams — used to push typed notice events. */
 const sseClients = new Set<ServerResponse>();
@@ -136,6 +139,33 @@ function sameOriginOrNone(req: IncomingMessage): boolean {
   } catch {
     return false;
   }
+}
+
+const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+const LOOPBACK_ADDRESSES = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+/** Set by a proxy (tailscale serve on :8785 among them); such a request is never local. */
+const PROXY_HEADERS = ["tailscale-user-login", "x-forwarded-for", "forwarded", "x-forwarded-host"];
+
+/** The Host header's hostname, lowercased; null when absent or unparsable. */
+function requestHostname(req: IncomingMessage): string | null {
+  const host = req.headers.host;
+  if (!host) return null;
+  try {
+    return new URL(`http://${host}`).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function allowedHostname(hostname: string): boolean {
+  return LOOPBACK_HOSTNAMES.has(hostname) || (!!boundTailnetIp && hostname === boundTailnetIp);
+}
+
+/** This Mac, directly: a loopback socket, a loopback Host, and no proxy headers. */
+function isLocalRequest(req: IncomingMessage, hostname: string): boolean {
+  if (!LOOPBACK_ADDRESSES.has(req.socket.remoteAddress ?? "")) return false;
+  if (!LOOPBACK_HOSTNAMES.has(hostname)) return false;
+  return PROXY_HEADERS.every((h) => req.headers[h] === undefined);
 }
 
 function setAuthCookie(res: ServerResponse, t: string): void {
@@ -499,13 +529,21 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "no-referrer");
 
-  const host = req.headers.host ?? "127.0.0.1";
-  const url = new URL(req.url ?? "/", `http://${host}`);
+  // Host check on every request: a DNS-rebound page would carry its own
+  // hostname here, and must not read the room on the phone's Tailscale login.
+  const hostname = requestHostname(req);
+  if (!hostname || !allowedHostname(hostname)) {
+    sendJson(res, 403, { ok: false, error: "host" });
+    return;
+  }
+  const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
   const method = req.method ?? "GET";
 
-  // Static token first (panel, Android app); otherwise a T3 Code browser
-  // session cookie that T3 itself vouches for (#72).
-  const reqToken = extractToken(req, url);
+  // 1. The static token, only from this Mac itself (panel, agents' curls).
+  // 2. A tailnet peer signed in as this Mac's Tailscale user (#191).
+  // 3. A T3 Code browser session cookie that T3 itself vouches for (#72).
+  // A token on any other request is ignored, not refused, so it falls through.
+  const reqToken = isLocalRequest(req, hostname) ? extractToken(req, url) : null;
   let rateKey: string;
   let t3ReadOnly = false;
   if (reqToken && tokensEqual(reqToken, token)) {
@@ -515,21 +553,24 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       setAuthCookie(res, token);
     }
   } else {
-    const t3 = await t3BrowserAuth(req.headers.cookie);
-    // The client may have gone away (an SSE reconnect) while T3 answered.
+    const peerIp = tailnetIPv4(req.socket.remoteAddress);
+    const owner = peerIp ? await tailnetOwner(peerIp) : null;
+    const t3 = owner ? null : await t3BrowserAuth(req.headers.cookie);
+    // The client may have gone away (an SSE reconnect) while we checked.
     if (req.destroyed || res.destroyed || res.writableEnded) return;
-    if (!t3) {
+    const admitted = owner ?? t3;
+    if (!admitted) {
       unauthorized(res);
       return;
     }
-    // T3's cookie reaches every port on this host, so a write must come from
-    // our own origin. (Static-token path: tailscale serve may rewrite Host, #187.)
+    // Both credentials are ambient (a network identity; a T3 cookie that
+    // reaches every port on this host), so a write must come from our origin.
     if (method !== "GET" && method !== "HEAD" && !sameOriginOrNone(req)) {
       sendJson(res, 403, { ok: false, error: "cross-origin" });
       return;
     }
-    rateKey = t3.key;
-    t3ReadOnly = !t3.canOperate;
+    rateKey = admitted.key;
+    t3ReadOnly = t3 ? !t3.canOperate : false;
   }
 
   const path = url.pathname;
@@ -845,6 +886,7 @@ export function startMobileHttp(portOverride?: number): void {
   // Bind loopback + the tailnet only — never 0.0.0.0. Node binds one address
   // per server, so each address gets its own listener over the same handler.
   const tailscaleIp = tailscaleIPv4();
+  boundTailnetIp = tailscaleIp;
   listenOn("127.0.0.1");
   if (tailscaleIp) listenOn(tailscaleIp);
   else {
@@ -855,11 +897,11 @@ export function startMobileHttp(portOverride?: number): void {
   }
 
   // NEVER log the token: hook.log is long-lived, shoulder-surfable, and gets
-  // pasted into debugging threads. `mobile_url.sh` prints the full URL.
+  // pasted into debugging threads. `mobile_url.sh --local` prints it for this Mac.
   const shownIp = tailscaleIp ?? "127.0.0.1";
   const line =
     `Mobile room: http://${shownIp}:${port}/ ` +
-    `(token ${token.slice(0, 6)}… — full URL: mobile_url.sh)`;
+    `(phones: by Tailscale login; this Mac: mobile_url.sh --local)`;
   log("mobile-http", line);
   console.log(line);
 }
@@ -889,4 +931,5 @@ export function stopMobileHttp(): void {
   actionWindows.clear();
   // Persist token across restarts (#72) — do not delete mobile_token.
   token = "";
+  boundTailnetIp = null;
 }
