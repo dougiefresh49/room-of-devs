@@ -37,6 +37,9 @@ export const NowPlayingSchema = v.object({
   grantId: v.optional(v.string()),
   /** false while the replay file is still growing (phone live-streams it). */
   synthesisComplete: v.optional(v.boolean()),
+  /** Set only by the phone's phone_done (endedAt has other writers); ends
+   *  the daemon's playback-window wait early. */
+  phoneDoneAt: v.optional(v.string()),
 });
 export type NowPlaying = v.InferOutput<typeof NowPlayingSchema>;
 
