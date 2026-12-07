@@ -229,7 +229,9 @@ function playSettledLatest(sessionId: string, output?: "mac" | "phone"): boolean
   // A paid play that failed is never re-bought by a tap; clearing the failed
   // badge (which moves it to failed/acked/) is the owner's go-ahead.
   if (hasUnackedFailure(short)) {
-    emitNotice("Its last play failed. Clear the failed badge to try again");
+    emitNotice(
+      `${entry.character || entry.title || entry.name}: the last play failed. Clear the failed badge to try again`,
+    );
     return refuse("a paid play failed (clear the failed badge to retry)");
   }
   const pid = registryPidBySessionId().get(sessionId);
