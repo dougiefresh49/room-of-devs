@@ -49,6 +49,7 @@ import { emitNotice } from "./services/commands.js";
 import { bumpSnapshot } from "./state-watch.js";
 import { log } from "./logger.js";
 import { startArchiveDrain } from "./replay-archive.js";
+import { startT3BearerRenewal, stopT3BearerRenewal } from "./t3-bearer-renew.js";
 
 loadEnv();
 
@@ -557,6 +558,10 @@ const restoreTimer = setInterval(() => {
 }, RESTORE_MS);
 restoreTimer.unref?.();
 
+// Renews the T3 reply bearer under 7 days from expiry (#183, AGENTS.md
+// "Standing sign-offs"); notifies when renewal fails.
+startT3BearerRenewal();
+
 const watcher = watch(QUEUE_DIR, {
   ignoreInitial: true,
 });
@@ -627,6 +632,7 @@ process.on("SIGTERM", () => {
   stopMobileHttp();
   stopPanelWs();
   stopCurrent();
+  stopT3BearerRenewal();
   process.exit(0);
 });
 
@@ -643,5 +649,6 @@ process.on("SIGINT", () => {
   stopMobileHttp();
   stopPanelWs();
   stopCurrent();
+  stopT3BearerRenewal();
   process.exit(0);
 });

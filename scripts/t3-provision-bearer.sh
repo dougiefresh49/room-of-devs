@@ -215,7 +215,23 @@ if ! node -e '
         ? token.scope.trim().split(/\s+/).sort().join(" ")
         : "";
       if (grantedScopes !== "orchestration:operate orchestration:read" ||
-          typeof token.access_token !== "string" || !token.access_token) throw new Error();
+          typeof token.access_token !== "string" || !token.access_token ||
+          /\s/.test(token.access_token)) throw new Error();
+      // Never replace a working bearer with one whose expiry the daemon cannot
+      // read (t3-reply.ts decodes the same way): it would stop phone replies
+      // at once and never look due for renewal again.
+      const expMs = (() => {
+        for (const segment of token.access_token.split(".")) {
+          try {
+            const claims = JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
+            if (claims && typeof claims.exp === "number" && Number.isFinite(claims.exp) && claims.exp > 0) {
+              return claims.exp < 1e12 ? claims.exp * 1000 : claims.exp;
+            }
+          } catch {}
+        }
+        return null;
+      })();
+      if (expMs === null || expMs <= Date.now() + 60000) throw new Error();
       fs.writeFileSync(process.argv[2], token.access_token, { flag: "wx", mode: 0o600 });
     } finally {
       clearTimeout(timer);
