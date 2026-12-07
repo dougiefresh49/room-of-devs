@@ -87,10 +87,16 @@ export function acquireLock(): LockToken | null {
   try {
     return writeLockFile();
   } catch {
-    // Lock exists — take over only from a dead holder.
+    // Lock exists — take over only from a dead holder, or from our own PID
+    // when no caller in this process holds a token (a release whose unlink
+    // failed, or a lock left by an earlier process with our recycled PID).
     try {
-      process.kill(Number(readFileSync(STREAM_LOCK, "utf-8").trim()), 0);
-      return null; // live holder
+      const pid = Number(readFileSync(STREAM_LOCK, "utf-8").trim());
+      if (pid === process.pid && heldToken) return null; // held in this process
+      if (pid !== process.pid) {
+        process.kill(pid, 0);
+        return null; // live holder
+      }
     } catch {
       /* holder dead or lock unreadable — reclaim below */
     }
@@ -137,41 +143,19 @@ export function waitForLock(timeoutMs = 600_000): Promise<LockToken> {
   });
 }
 
-// Removes the lock file if it still holds our PID. False only when that unlink
-// failed (EACCES and the like); a missing or foreign lock counts as released.
-function unlinkOwnLock(): boolean {
-  try {
-    const stored = readFileSync(STREAM_LOCK, "utf-8").trim();
-    if (stored === String(process.pid)) unlinkSync(STREAM_LOCK);
-    return true;
-  } catch (err: any) {
-    if (err?.code === "ENOENT") return true;
-    log("audio", `releaseLock: unlink failed (${err?.code ?? err})`);
-    return false;
-  }
-}
-
-let retryTimer: ReturnType<typeof setInterval> | null = null;
-
 // Idempotent: releasing a token twice, or after another caller took the lock,
-// leaves the current holder's lock alone. A failed unlink keeps the token and
-// retries every second: most holders release once, and our live PID left in
-// the lock would block playback until a daemon restart.
+// leaves the current holder's lock alone. If the unlink fails, the token is
+// still spent: acquireLock treats our PID with no token held as orphaned.
 export function releaseLock(token: LockToken): void {
   if (token !== heldToken) {
     if (heldToken) log("audio", "releaseLock: lock has a newer holder — left in place");
     return;
   }
-  if (unlinkOwnLock()) {
-    heldToken = null;
-    return;
+  heldToken = null;
+  try {
+    const stored = readFileSync(STREAM_LOCK, "utf-8").trim();
+    if (stored === String(process.pid)) unlinkSync(STREAM_LOCK);
+  } catch (err: any) {
+    if (err?.code !== "ENOENT") log("audio", `releaseLock: unlink failed (${err?.code ?? err})`);
   }
-  if (retryTimer) return;
-  retryTimer = setInterval(() => {
-    if (heldToken === token && !unlinkOwnLock()) return;
-    if (heldToken === token) heldToken = null;
-    clearInterval(retryTimer!);
-    retryTimer = null;
-  }, 1000);
-  retryTimer.unref();
 }
