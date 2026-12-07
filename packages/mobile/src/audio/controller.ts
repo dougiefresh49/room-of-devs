@@ -440,9 +440,12 @@ export class AudioController {
 
   /** × / close: stop phone playback, clear the strip. A Stop on a clip the
    *  room routed here counts as done, so the daemon's grant wait releases the
-   *  queue now instead of holding it for the rest of the window (#147). */
-  stop(): void {
-    this.reportPhoneDone();
+   *  queue now instead of holding it for the rest of the window (#147).
+   *  End Live passes `reportDone: false`: released early, the next queued
+   *  intermediate could pass the daemon's live gate before `set_live off`
+   *  lands and bill one more clip. */
+  stop(opts: { reportDone?: boolean } = {}): void {
+    if (opts.reportDone !== false) this.reportPhoneDone();
     this.cancelCatchUp();
     this.clear();
   }
