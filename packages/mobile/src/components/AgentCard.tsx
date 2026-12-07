@@ -16,7 +16,14 @@
  * grant/replay behavior with no chat/call surface (spec §B3).
  */
 import type { AgentView, NowPlaying } from "@room/protocol";
-import { AgentChips, GrantButton, LiveBadge, QueuedPreview, StateBadge } from "@room/ui";
+import {
+  AgentChips,
+  GrantButton,
+  LiveBadge,
+  ProjectChip,
+  QueuedPreview,
+  StateBadge,
+} from "@room/ui";
 import { isPhoneFrame } from "@room/room-client";
 import type { OutputDevice } from "../prefs.js";
 import { isChatEligible } from "../agent-ext.js";
@@ -88,11 +95,14 @@ export function AgentCard({
         </div>
 
         <div className="min-w-0 flex-1">
-          <div
-            className={`truncate text-[15px] font-semibold ${agent.muted ? "text-fg-muted line-through decoration-fg-faint/60" : ""}`}
-            title={agent.name}
-          >
-            {displayName}
+          <div className="flex min-w-0 items-center gap-1.5">
+            <ProjectChip project={agent.project} />
+            <div
+              className={`min-w-0 truncate text-[15px] font-semibold ${agent.muted ? "text-fg-muted line-through decoration-fg-faint/60" : ""}`}
+              title={agent.name}
+            >
+              {displayName}
+            </div>
           </div>
           <StateBadge state={agent.state} />
           <div className="chips">

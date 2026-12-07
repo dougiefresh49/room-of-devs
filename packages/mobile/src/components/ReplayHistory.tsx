@@ -10,6 +10,7 @@
  * doesn't churn on the karaoke tick).
  */
 import type { AgentView } from "@room/protocol";
+import { ProjectChip } from "@room/ui";
 import type { ReplayEntry } from "../api.js";
 import { usePlayingFile } from "../audio/react.js";
 import { Avatar } from "./Avatar.js";
@@ -89,7 +90,10 @@ export function ReplayHistory({
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline gap-2">
-                      <span className="truncate text-[13px] font-semibold">{name}</span>
+                      <span className="flex min-w-0 items-center gap-1.5 self-center">
+                        <ProjectChip project={agent?.project} />
+                        <span className="truncate text-[13px] font-semibold">{name}</span>
+                      </span>
                       <span className="ml-auto shrink-0 text-[11px] text-fg-faint">
                         {timeAgo(entry.timestamp)}
                       </span>
