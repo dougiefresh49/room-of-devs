@@ -236,8 +236,9 @@ If a reply fails, the composer shows a specific reason (not_provisioned,
 auth_expired, t3_unreachable, thread_missing, dispatch_rejected, t3_timeout).
 
 **The bearer:** stored 0600 at `~/.cursor/tts/secrets/t3-bearer`, scoped to
-only `orchestration:read`+`operate`, ~30-day expiry (re-run
-`scripts/t3-provision-bearer.sh` to rotate). To REVOKE it entirely:
+only `orchestration:read`+`operate`, ~30-day expiry. The daemon re-runs
+`scripts/t3-provision-bearer.sh` once it is under 7 days from expiry
+(`t3-bearer-renew.ts`, #183); run it by hand to rotate sooner. To REVOKE it entirely:
 `ELECTRON_RUN_AS_NODE=1 "<T3.app>/Contents/MacOS/<bin>" \
 "<T3.app>/Contents/Resources/app.asar/apps/server/dist/bin.mjs" \
 auth session revoke e33b57d3-e429-4a1d-8d7e-06bb879c751d --base-dir "$HOME/.t3"`
