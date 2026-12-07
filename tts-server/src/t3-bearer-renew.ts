@@ -15,6 +15,7 @@ export const RENEW_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const CHECK_MS = 6 * 60 * 60 * 1000;
 const FIRST_CHECK_MS = 60_000;
 const RUN_TIMEOUT_MS = 90_000;
+const KILL_GRACE_MS = 30_000;
 
 export type RenewOutcome = "not_due" | "renewed" | "failed" | "busy";
 
@@ -55,11 +56,19 @@ function centralTime(ms: number): string {
 
 function notifyDoug(message: string): void {
   emitNotice(message);
-  // Notification Center keeps it after the toast is gone. osascript string
-  // literal: the message is our own fixed text, no quotes to escape.
+  // Notification Center keeps it after the toast is gone. The message goes
+  // in as an argument, so nothing in it is parsed as AppleScript.
   const child = spawn(
     "osascript",
-    ["-e", `display notification "${message}" with title "Room of Devs"`],
+    [
+      "-e",
+      "on run argv",
+      "-e",
+      'display notification (item 1 of argv) with title "Room of Devs"',
+      "-e",
+      "end run",
+      message,
+    ],
     { stdio: "ignore", cwd: homedir() },
   );
   child.on("error", () => {});
@@ -81,10 +90,12 @@ function runScript(scriptPath: string): Promise<{ ok: boolean; reason: string }>
 
     let stderr = "";
     let settled = false;
+    let timedOut = false;
     const finish = (ok: boolean, reason: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(killTimer);
       resolve({ ok, reason });
     };
     const child = spawn("/bin/bash", [scriptPath], {
@@ -97,17 +108,35 @@ function runScript(scriptPath: string): Promise<{ ok: boolean; reason: string }>
     child.stderr?.on("data", (chunk: Buffer) => {
       stderr = (stderr + chunk.toString("utf-8")).slice(-400);
     });
-    // SIGTERM runs the script's trap, which revokes a half-made admin session.
+    // On SIGTERM bash runs its cleanup trap (revoking a half-made admin
+    // session) once the current child returns, so wait for close; the caller
+    // judges the outcome from the bearer file, not from this flag.
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => {
+      timedOut = true;
       child.kill("SIGTERM");
-      finish(false, "timed out");
+      killTimer = setTimeout(() => {
+        child.kill("SIGKILL");
+        finish(false, "timed out");
+      }, KILL_GRACE_MS);
     }, RUN_TIMEOUT_MS);
     child.on("error", (e) => finish(false, e.message));
     child.on("close", (code) => {
-      const last = stderr.trim().split("\n").pop() ?? "";
-      finish(code === 0, code === 0 ? "" : last.slice(0, 200) || `exit ${code}`);
+      const last = stderr
+        .trim()
+        .split("\n")
+        .pop()
+        ?.replace(/^t3-provision-bearer: /, "");
+      if (code === 0) finish(true, "");
+      else finish(false, timedOut ? "timed out" : (last || `exit ${code}`).slice(0, 200));
     });
   });
+}
+
+/** Consequence first, so a truncated banner still says what broke. */
+function failureMessage(expired: boolean, expires: string, reason: string): string {
+  const when = expired ? `stopped at ${expires}` : `stop at ${expires}`;
+  return `Phone replies to T3 cards ${when}: bearer renewal failed (${reason}). Retrying every 6 hours.`;
 }
 
 /** One check: renew when due, notify Doug when renewal fails. Never throws. */
@@ -128,18 +157,21 @@ export async function checkT3BearerRenewal(opts: RenewOptions = {}): Promise<Ren
       : { ok: false, reason: "provisioning script is not installed" };
     invalidateT3BearerCache();
     const after = t3BearerState();
-    if (result.ok && !t3BearerRenewalDue(after, now)) {
+    // Judge by the file: a script that exited 0 but left no readable, fresh
+    // expiry is a failure (an undecodable token would otherwise read "not due").
+    const renewed =
+      after.present && after.expMs !== null && after.expMs - now >= RENEW_WINDOW_MS;
+    if (renewed) {
       log("t3-renew", `T3 reply bearer renewed; expires ${centralTime(after.expMs!)}`);
       return "renewed";
     }
-    const reason = result.ok ? "new bearer is still near expiry" : result.reason;
+    const reason = result.ok ? "no fresh bearer was installed" : result.reason;
     log("t3-renew", `T3 reply bearer renewal failed: ${reason}`);
-    notify(
-      `T3 reply bearer renewal failed (${reason.replace(/["\\]/g, "")}); phone replies to T3 cards stop at ${expires}`,
-    );
+    notify(failureMessage(state.expMs! <= now, expires, reason));
     return "failed";
   } catch (err: any) {
     log("t3-renew", `T3 reply bearer renewal error: ${err?.message ?? err}`);
+    notify(failureMessage(state.expMs! <= now, expires, "renewal error"));
     return "failed";
   } finally {
     running = false;

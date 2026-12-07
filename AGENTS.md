@@ -434,14 +434,16 @@ Standing sign-offs (config; each names the mutation and its limit):
   `setup.sh --refresh-voices` is billable and stays opt-in.
 - Launching the app, screenshots and one short test clip.
 - `pnpm docs:publish` after a shipped round.
-- Re-running the installed `scripts/t3-provision-bearer.sh` when the T3
-  reply bearer (`secrets/t3-bearer`) is under 7 days from expiry,
-  already-expired included. It mints a fresh bearer with the same two
-  scopes and revokes its bootstrap admin session. The daemon does this
-  on its own (`tts-server/src/t3-bearer-renew.ts`) and notifies on a
-  failed run; an agent may run it by hand under the same limit. A first
-  provision, a bearer with more than 7 days left, or a change to the
-  script's scopes still needs a yes ([#183](https://github.com/dougiefresh49/room-of-devs/issues/183)).
+- Re-running `~/.cursor/tts/scripts/t3-provision-bearer.sh` when the T3
+  reply bearer (`~/.cursor/tts/secrets/t3-bearer`) is under 7 days from
+  expiry, an expired bearer included. It mints a fresh bearer with the
+  same two scopes and revokes its bootstrap admin session. The daemon
+  does this on its own (`tts-server/src/t3-bearer-renew.ts`) and notifies
+  on a failed run; an agent may run it by hand under the same limit,
+  checking the expiry by decoding only the token's `exp`, never printing
+  the token. A first provision, a bearer with more than 7 days left, or a
+  change to the script's scopes still needs a yes
+  ([#183](https://github.com/dougiefresh49/room-of-devs/issues/183)).
 
 ## Keep going once a run is approved
 
