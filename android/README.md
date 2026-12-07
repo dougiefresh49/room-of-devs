@@ -32,13 +32,24 @@ keys; uninstall a debug build before installing a signed release. Signed
 releases using the same key install over each other.
 
 `.github/workflows/android-release.yml` uses the existing Android signing
-secrets. Dispatching it builds a signed `RoomOfDevs.apk` artifact. Pushing an
-`android-v*` tag also attaches that APK to a release. The orchestrator manages
-the rolling `android-dev` prerelease separately.
+secrets. Every merge to `main` that changes `android/**` (or that workflow)
+builds a signed `RoomOfDevs.apk`, tags it `android-v0.1.<versionCode>`, and
+publishes it as the repository's latest release, with no human step. Merges
+that don't touch Android cut no release. Pushing an `android-v*` tag by hand
+also attaches the APK to that tag's release. Dispatching the workflow on `main`
+or a branch builds a signed artifact only; a dispatch on a tag older than this
+change runs that tag's old workflow, which re-attaches its APK.
+
+The newest APK is always at
+[releases/latest](https://github.com/dougiefresh49/room-of-devs/releases/latest)
+(direct download:
+<https://github.com/dougiefresh49/room-of-devs/releases/latest/download/RoomOfDevs.apk>).
+The rolling `android-dev` prerelease is no longer updated.
 
 ## Install and connect
 
-1. Install the signed APK from the owner's `android-dev` release, or use
+1. Install the signed APK from the
+   [latest release](https://github.com/dougiefresh49/room-of-devs/releases/latest), or use
    `adb install -r app/build/outputs/apk/debug/app-debug.apk` for a local build.
 2. Turn on Tailscale on the phone. The Mac and daemon must be reachable.
 3. Launch Room of Devs. Paste the complete mobile URL printed by
