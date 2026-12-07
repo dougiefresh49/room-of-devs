@@ -3,7 +3,7 @@
  *
  * Layers:
  *  - tokens.css / tailwind.css (import via "@room/ui/tokens.css" etc.)
- *  - lib: cn(), initials()
+ *  - lib: cn(), initials(), projectMonogram()/projectHue()
  *  - primitives: vendored shadcn-style wrappers over Radix
  *  - components: domain leaf components (props + callbacks only)
  *  - rig: industrial console primitives (CutFrame, Chassis, instruments)
@@ -13,6 +13,12 @@
  */
 export { cn } from "./lib/cn.js";
 export { initials } from "./lib/initials.js";
+export {
+  projectMonogram,
+  projectHue,
+  PROJECT_HUES,
+  type ProjectHue,
+} from "./lib/project-mark.js";
 
 export * from "./rig/index.js";
 
@@ -36,6 +42,7 @@ export * from "./components/FailedCountBadge.js";
 export * from "./components/GrantButton.js";
 export * from "./components/TransportBar.js";
 export * from "./components/SummaryText.js";
+export * from "./components/ProjectChip.js";
 export * from "./components/icons.js";
 
 export { Markdown, type LinkPolicy } from "./markdown/Markdown.js";
