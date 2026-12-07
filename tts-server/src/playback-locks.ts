@@ -137,23 +137,41 @@ export function waitForLock(timeoutMs = 600_000): Promise<LockToken> {
   });
 }
 
+// Removes the lock file if it still holds our PID. False only when that unlink
+// failed (EACCES and the like); a missing or foreign lock counts as released.
+function unlinkOwnLock(): boolean {
+  try {
+    const stored = readFileSync(STREAM_LOCK, "utf-8").trim();
+    if (stored === String(process.pid)) unlinkSync(STREAM_LOCK);
+    return true;
+  } catch (err: any) {
+    if (err?.code === "ENOENT") return true;
+    log("audio", `releaseLock: unlink failed (${err?.code ?? err})`);
+    return false;
+  }
+}
+
+let retryTimer: ReturnType<typeof setInterval> | null = null;
+
 // Idempotent: releasing a token twice, or after another caller took the lock,
-// leaves the current holder's lock alone.
+// leaves the current holder's lock alone. A failed unlink keeps the token and
+// retries every second: most holders release once, and our live PID left in
+// the lock would block playback until a daemon restart.
 export function releaseLock(token: LockToken): void {
   if (token !== heldToken) {
     if (heldToken) log("audio", "releaseLock: lock has a newer holder — left in place");
     return;
   }
-  try {
-    const stored = readFileSync(STREAM_LOCK, "utf-8").trim();
-    if (stored === String(process.pid)) unlinkSync(STREAM_LOCK);
-  } catch (err: any) {
-    // Keep the token on a failed unlink so the holder's next release retries;
-    // otherwise our live PID would sit in the lock until a daemon restart.
-    if (err?.code !== "ENOENT") {
-      log("audio", `releaseLock failed (${err?.code ?? err}) — will retry on next release`);
-      return;
-    }
+  if (unlinkOwnLock()) {
+    heldToken = null;
+    return;
   }
-  heldToken = null;
+  if (retryTimer) return;
+  retryTimer = setInterval(() => {
+    if (heldToken === token && !unlinkOwnLock()) return;
+    if (heldToken === token) heldToken = null;
+    clearInterval(retryTimer!);
+    retryTimer = null;
+  }, 1000);
+  retryTimer.unref();
 }
