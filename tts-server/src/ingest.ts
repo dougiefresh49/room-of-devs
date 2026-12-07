@@ -1,17 +1,13 @@
 import {
-  closeSync,
   existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
   readdirSync,
   renameSync,
   statSync,
-  unlinkSync,
   writeFileSync,
 } from "fs";
 import { join } from "path";
-import { createHash } from "crypto";
 import { spawnSync } from "child_process";
 import {
   QUEUE_DIR,
@@ -26,6 +22,8 @@ import {
 import { isProcessing } from "./playback-locks.js";
 import { removeSessionState, setSessionState } from "./state.js";
 import { log } from "./logger.js";
+import { isDuplicate } from "./turn-dedup.js";
+import { settledEntry } from "./t3-settled.js";
 
 loadEnv();
 
@@ -116,55 +114,6 @@ function settleFinalText(transcriptPath: string, shortSession: string): string |
   return null;
 }
 
-const CLAIM_STALE_MS = 60 * 60 * 1000;
-
-// A crashed ingest's claim blocks only its own text; later ingests of other
-// texts sweep it. A live claim is milliseconds old, so this never races one.
-function sweepStaleClaims(shortSession: string, keepHash: string): void {
-  const prefix = `.cc_claim_${shortSession}_`;
-  try {
-    for (const f of readdirSync(TTS_DIR)) {
-      if (!f.startsWith(prefix) || f === `${prefix}${keepHash}`) continue;
-      const p = join(TTS_DIR, f);
-      if (Date.now() - statSync(p).mtimeMs > CLAIM_STALE_MS) unlinkSync(p);
-    }
-  } catch {}
-}
-
-// Keyed by session so two sessions finishing with the same text ("Done.")
-// don't dedup across each other. The Stop hook and a settled T3 thread's
-// SessionEnd can ingest the same turn at once (#102), so the compare-and-
-// write runs under a per-turn claim: an O_EXCL file named by the text's
-// hash. Only the claim holder may queue the turn, and it re-reads the last
-// hash after claiming, so a turn another ingest already finished is caught
-// too. A claim is never taken over (no stale-lock race); fail closed.
-function isDuplicate(text: string, shortSession: string): boolean {
-  const dedupFile = join(TTS_DIR, `.last_cc_hash_${shortSession}`);
-  const hash = createHash("md5").update(text).digest("hex").slice(0, 12);
-  const claim = join(TTS_DIR, `.cc_claim_${shortSession}_${hash}`);
-  try {
-    closeSync(openSync(claim, "wx"));
-  } catch (err: any) {
-    log("ingest", `Turn already claimed by another ingest (${err?.code ?? err}), skipping`);
-    return true;
-  }
-  try {
-    sweepStaleClaims(shortSession, hash);
-    try {
-      if (existsSync(dedupFile)) {
-        const last = readFileSync(dedupFile, "utf-8").trim();
-        if (last === hash) return true;
-      }
-    } catch {}
-    writeFileSync(dedupFile, hash);
-    return false;
-  } finally {
-    try {
-      unlinkSync(claim);
-    } catch {}
-  }
-}
-
 function isHandRaised(sessionId: string): boolean {
   try {
     const p = join(STATE_DIR, `${sessionId}.json`);
@@ -178,8 +127,13 @@ function isHandRaised(sessionId: string): boolean {
 
 // Supersede-on-arrival: a raised hand holds only the latest update. Archive
 // the previous queue file unless it's mid-synthesis (live claimProcessing marker).
-function supersedePendingQueue(shortSession: string, sessionId: string): void {
-  if (sessionId === "unknown" || !isHandRaised(sessionId)) return;
+function supersedePendingQueue(
+  shortSession: string,
+  sessionId: string,
+  settledAway: boolean,
+): void {
+  // A settled thread's queued update is its raised hand (#166).
+  if (sessionId === "unknown" || !(settledAway || isHandRaised(sessionId))) return;
   const suffix = `-cc-${shortSession}.json`;
   try {
     if (!existsSync(QUEUE_DIR)) return;
@@ -266,8 +220,16 @@ const ms = String(now % 1000).padStart(3, "0");
 const filename = `${epoch}-${ms}-cc-${shortSession}.json`;
 const filepath = join(QUEUE_DIR, filename);
 
+// A thread the reaper already settled and cleaned stays off Active: its
+// update waits, silently, for a tap on the Settled tab (#166).
+const isSettledAway = () =>
+  sessionId !== "unknown" &&
+  settledEntry(sessionId) !== null &&
+  !existsSync(join(STATE_DIR, `${sessionId}.json`));
+const settledAway = isSettledAway();
+
 mkdirSync(QUEUE_DIR, { recursive: true });
-supersedePendingQueue(shortSession, sessionId);
+supersedePendingQueue(shortSession, sessionId, settledAway);
 
 const sessionName = lookupSessionName(sessionId) ?? "Claude Code";
 
@@ -291,7 +253,9 @@ log("ingest", `Queued: ${filename} (${text.length} chars)`);
 // Raise the hand for this session (has an undelivered update). Mute check
 // first — muted sessions never raise hands. setSessionState keeps the existing
 // raisedAt if already raised (supersede keeps FIFO position).
-if (sessionId !== "unknown" && !loadMutedSessions().includes(sessionId)) {
+// Re-checked here: the reaper may have cleaned the card since the queue write.
+const settledNow = settledAway || isSettledAway();
+if (!settledNow && sessionId !== "unknown" && !loadMutedSessions().includes(sessionId)) {
   // Settle-final runs for a T3 card the reaper may already have cleaned; the
   // raised card must stay sdk so the settled reaper holds it, not the pid one.
   setSessionState(sessionId, "hand_raised", settleFinal ? { sdk: true } : undefined);
@@ -299,7 +263,7 @@ if (sessionId !== "unknown" && !loadMutedSessions().includes(sessionId)) {
 
 const scriptsDir = join(TTS_DIR, "scripts");
 const notifyScript = join(scriptsDir, "notify_queued.sh");
-if (existsSync(notifyScript)) {
+if (!settledNow && existsSync(notifyScript)) {
   try {
     spawnSync("bash", [notifyScript, filepath], { stdio: "ignore" });
   } catch {}

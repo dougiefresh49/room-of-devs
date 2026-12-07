@@ -1,10 +1,16 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "fs";
 import { join } from "path";
 import { TTS_DIR, loadSessionVoices } from "./config.js";
-import { getCharacter } from "./dynamic-response.js";
+import { getCharacter, voiceIdForCharacterName } from "./dynamic-response.js";
 import { log } from "./logger.js";
 import { projectsForSessions, resolveEffectiveVoices } from "./session-voice.js";
-import { isSdkCard, restoreSdkCard, restoreSessionVoice, sessionCard } from "./state.js";
+import {
+  hasQueuedItems,
+  isSdkCard,
+  restoreSdkCard,
+  restoreSessionVoice,
+  sessionCard,
+} from "./state.js";
 import { t3ActiveThreads, type T3DoneThread } from "./t3-thread-state.js";
 
 // Sessions whose room card was cleaned because their T3 thread was settled
@@ -75,6 +81,26 @@ function unexpired(raw: Record<string, unknown>, now: number): SettledMap {
 /** Unexpired settled sessions, keyed by session id (empty when unreadable). */
 export function loadSettledSessions(now = Date.now()): SettledMap {
   return unexpired(readSettledRaw() ?? {}, now);
+}
+
+/** This session's unexpired settled record, or null. */
+export function settledEntry(sessionId: string): SettledSession | null {
+  return (sessionId && loadSettledSessions()[sessionId]) || null;
+}
+
+/**
+ * The voice a settled session spoke in, for a play after its card (and with
+ * it the session's own voice binding) was cleaned (#166): its own binding
+ * when it had one, else the persona its card showed (a project or default
+ * voice, which a settled thread can no longer resolve). Null while the
+ * session still has a binding, so the normal resolution wins.
+ */
+export function settledVoiceId(sessionId: string): string | null {
+  if (!sessionId || loadSessionVoices()[sessionId]) return null;
+  const entry = settledEntry(sessionId);
+  if (!entry) return null;
+  if (entry.voiceId) return entry.voiceId;
+  return typeof entry.character === "string" ? voiceIdForCharacterName(entry.character) : null;
 }
 
 function writeSettled(map: SettledMap): void {
@@ -149,6 +175,9 @@ export function restoreUnsettledT3Cards(): string[] {
         if (current && current !== sid) {
           // Unsettled, but a new session drives it now; that one gets its
           // own card from its hooks. Restoring this one would be a ghost.
+          // An unheard update keeps the record (and its Settled card, which
+          // grants it) until it plays, is dismissed or ages out (#166).
+          if (hasQueuedItems(sid)) continue;
           delete map[sid];
           changed = true;
           continue;

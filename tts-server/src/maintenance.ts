@@ -13,6 +13,7 @@ import { LOG_FILE, PLAYED_DIR, FAILED_DIR, QUEUE_DIR, STATE_DIR, loadConfig } fr
 import { log } from "./logger.js";
 import { isProcessing } from "./playback-locks.js";
 import { recomputeAfterPlayback } from "./state.js";
+import { loadSettledSessions } from "./t3-settled.js";
 
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 
@@ -123,6 +124,8 @@ function indexStateSessions(): Map<string, string> {
  *     file exists, so the session that would have granted it is already
  *     gone. Files without a `-cc-` marker (manual/Cursor enqueues) are never
  *     orphan-checked, only aged by mtime — a fresh manual enqueue is safe.
+ *     A settled T3 thread's item (t3_settled.json) is not an orphan either:
+ *     it waits for the Settled tab, aged like any other (#166).
  * A file mid-synthesis (isProcessing) is left alone either way. Sessions
  * that still have a state file get recomputed after their queue shrinks, so
  * the card leaves hand_raised; orphans have no state file to update.
@@ -131,6 +134,11 @@ export function ageOutQueue(): void {
   try {
     if (!existsSync(QUEUE_DIR)) return;
     const stateSessions = indexStateSessions();
+    // A settled T3 thread's update outlives its card: it waits for a tap on
+    // the phone's Settled tab (#166), so it only ages, never orphans.
+    const settledShorts = new Set(
+      Object.keys(loadSettledSessions()).map((sid) => sid.slice(0, 12)),
+    );
     const now = Date.now();
     let agedCount = 0;
     let orphanCount = 0;
@@ -153,8 +161,9 @@ export function ageOutQueue(): void {
       let fullSid: string | undefined;
       if (shortSession) {
         fullSid = stateSessions.get(shortSession);
-        if (!fullSid && now - mtime > ORPHAN_MIN_AGE_MS) reason = "orphan";
-        else if (fullSid && isAged) reason = "age";
+        const settled = !fullSid && settledShorts.has(shortSession);
+        if (!fullSid && !settled && now - mtime > ORPHAN_MIN_AGE_MS) reason = "orphan";
+        else if ((fullSid || settled) && isAged) reason = "age";
       } else if (isAged) {
         reason = "age";
       }

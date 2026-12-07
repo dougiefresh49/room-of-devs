@@ -262,3 +262,27 @@ HAVING COUNT(DISTINCT t.thread_id) = 1;`;
   labelCache = { key, at: Date.now(), labels };
   return labels;
 }
+
+/**
+ * The newest finished assistant message's text in a T3 thread, read from
+ * T3's v2 message projection (#166: a settled card plays it on tap). Blank
+ * rows are skipped here, not in SQL, so any Unicode whitespace counts. Null
+ * when the thread has none, the store predates v2, or sqlite fails.
+ */
+export function t3LastAssistantText(threadId: string): string | null {
+  const store = t3Store();
+  if (!store || store.cte !== V2_CTE) return null;
+  const sql = `SELECT json_object('text', json_extract(payload_json,'$.text'))
+FROM orchestration_v2_projection_messages
+WHERE thread_id = ${sqlStr(threadId)} AND role = 'assistant' AND streaming = 0
+ORDER BY created_at DESC, message_id DESC LIMIT 20;`;
+  try {
+    for (const line of queryT3(store.db, sql) ?? []) {
+      const text = (JSON.parse(line) as { text?: unknown }).text;
+      if (typeof text === "string" && text.trim()) return text;
+    }
+  } catch {
+    /* fall through */
+  }
+  return null;
+}

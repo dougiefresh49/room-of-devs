@@ -115,6 +115,11 @@
     "output": "phone"
   },
   {
+    "type": "play_settled_latest",
+    "sessionId": "3f0c2a71-8d4e-4b9a-a1c6-2e5d7f9b0c13",
+    "output": "phone"
+  },
+  {
     "type": "set_voice",
     "sessionId": "75a33b56-e82d-4d10-9b66-7630aab2f808",
     "character": "Splinter"
