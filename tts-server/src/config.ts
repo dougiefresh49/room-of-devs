@@ -433,10 +433,7 @@ export function isNestedSession(sessionId: string): boolean {
 
 function hasSessionAncestor(sessionId: string): boolean {
   const sessions = getActiveSessions();
-  const self = sessions.find((s) => s.sessionId === sessionId);
-  if (!self?.pid) return false;
-  const others = new Map(sessions.filter((s) => s !== self).map((s) => [s.pid, s]));
-  if (others.size === 0) return false;
+  if (!sessions.some((s) => s.sessionId === sessionId) || sessions.length < 2) return false;
   // lstart in UTC is the format Claude records as the registry's procStart.
   const r = spawnSync("ps", ["-axo", "pid=,ppid=,lstart="], {
     encoding: "utf-8",
@@ -450,16 +447,20 @@ function hasSessionAncestor(sessionId: string): boolean {
     if (m) procs.set(Number(m[1]), { ppid: Number(m[2]), started: squash(m[3]!) });
   }
   // A registry file outlives a crashed session, and its pid can be reused by
-  // the T3 app or a tmux server: an ancestor counts only while it is the
-  // process its registry file recorded. No procStart (an older Claude) can't
-  // prove that, so it doesn't count.
+  // another process (the T3 app, a tmux server, a dev server): an entry
+  // counts, for this session or as its ancestor, only while its pid is the
+  // process the file recorded. No procStart (an older Claude) can't prove
+  // that, so it doesn't count.
+  const live = sessions.filter(
+    (s) => s.procStart && procs.get(s.pid)?.started === squash(s.procStart),
+  );
+  const self = live.find((s) => s.sessionId === sessionId);
+  if (!self) return false;
+  const others = new Set(live.filter((s) => s !== self).map((s) => s.pid));
   let pid = procs.get(self.pid)?.ppid;
   for (let depth = 0; pid && pid > 1 && depth < 64; depth++) {
-    const proc = procs.get(pid);
-    if (!proc) return false;
-    const entry = others.get(pid);
-    if (entry?.procStart && squash(entry.procStart) === proc.started) return true;
-    pid = proc.ppid;
+    if (others.has(pid)) return true;
+    pid = procs.get(pid)?.ppid;
   }
   return false;
 }

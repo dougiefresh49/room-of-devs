@@ -95,15 +95,17 @@ LIMIT 2;`;
 /**
  * True when the session belongs to a T3 thread that another thread started as
  * its subagent, whatever the thread's status: a settled subagent is still not
- * a session of its own (#167). Best-effort: unknown is false.
+ * a session of its own (#167). Every thread the session maps to must be a
+ * subagent, so a top-level thread sharing a resume cursor keeps its card.
+ * Best-effort: unknown is false.
  */
 export function isT3SubagentSession(sessionId: string): boolean {
   const store = t3Store();
   if (!UUID_RE.test(sessionId) || !store) return false;
   const sql = `${store.cte}
-SELECT 1 FROM s JOIN t ON t.thread_id = s.thread_id
-WHERE s.sid='${sessionId}' AND t.relation = 'subagent'
-LIMIT 1;`;
+SELECT COUNT(*) FROM s JOIN t ON t.thread_id = s.thread_id
+WHERE s.sid='${sessionId}'
+HAVING SUM(t.relation = 'subagent') > 0 AND SUM(t.relation IS NOT 'subagent') = 0;`;
   try {
     return (queryT3(store.db, sql) ?? []).length > 0;
   } catch {
