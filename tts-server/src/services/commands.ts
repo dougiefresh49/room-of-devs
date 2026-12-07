@@ -734,11 +734,12 @@ export function validateAndResume(
 
 // ── Reply (phone → tmux/T3) ─────────────────────────────────────────────
 
-// A T3 dispatch may cold-start the SDK session before its UserPromptSubmit
-// fires, well past the ~1s tmux-inject path. Hold the phone-ack marker long
-// enough to cover that (still one-shot: consumed by the next UPS for the
-// session, and never re-armed).
-const T3_REPLY_ACK_FRESH_MS = 5 * 60_000;
+// A T3 dispatch may cold-start the SDK session, or T3 may queue the reply
+// behind the thread's active run, so its UserPromptSubmit can fire long after
+// the ~1s tmux-inject path. Hold the phone-ack marker for 2h to cover a queued
+// reply (still one-shot: consumed by the next UPS for the session, and never
+// re-armed; an unconsumed marker only costs that session one cached ack).
+const T3_REPLY_ACK_FRESH_MS = 2 * 60 * 60_000;
 
 export type ReplyStatus = "ok" | "not_in_team" | "pane_not_ready" | "failed" | T3ReplyFailureCode;
 
