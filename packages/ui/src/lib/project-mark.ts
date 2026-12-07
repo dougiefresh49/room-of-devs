@@ -43,11 +43,10 @@ export function projectMonogram(name: string): string {
   const first = words[0];
   if (!first) return "PR";
   const chars = Array.from(first);
-  const lead = chars[0]!;
+  const lead = chars[0] ?? first;
   const digit = chars.slice(1).find((ch) => /\p{N}/u.test(ch));
-  const second =
-    digit ??
-    (words.length > 1 ? Array.from(words[words.length - 1]!)[0]! : chars[chars.length - 1]!);
+  const lastWord = words.length > 1 ? words[words.length - 1] : undefined;
+  const second = digit ?? (lastWord ? Array.from(lastWord)[0] : chars[chars.length - 1]) ?? lead;
   return upperInitial(lead) + upperInitial(second);
 }
 
@@ -60,6 +59,6 @@ function upperInitial(ch: string): string {
 export function projectHue(name: string): ProjectHue {
   const seed = name.normalize("NFKC").trim().toLowerCase() || "project";
   let index = 0;
-  for (const ch of seed) index = (index * 31 + ch.codePointAt(0)!) % PROJECT_HUES.length;
-  return PROJECT_HUES[index]!;
+  for (const ch of seed) index = (index * 31 + (ch.codePointAt(0) ?? 0)) % PROJECT_HUES.length;
+  return PROJECT_HUES[index] ?? "gray";
 }
