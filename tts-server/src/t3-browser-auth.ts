@@ -11,14 +11,19 @@ import { readT3Origin, validateT3Origin } from "./t3-reply.js";
 
 // T3 names it t3_session, t3_session_<port>, t3_session_<hash> or t3_session_<port>_<hash>.
 const T3_COOKIE_NAME = /^t3_session(_[A-Za-z0-9]+)*$/;
-const REQUIRED_SCOPE = "orchestration:read";
+const READ_SCOPE = "orchestration:read";
+const OPERATE_SCOPE = "orchestration:operate";
+const BROWSER_SESSION_METHOD = "browser-session-cookie";
 const CHECK_TIMEOUT_MS = 2_000;
 const PASS_TTL_MS = 30_000;
 const FAIL_TTL_MS = 5_000;
 const CACHE_MAX = 64;
+const IN_FLIGHT_MAX = 32;
 const ERROR_LOG_INTERVAL_MS = 60_000;
 
-export type T3BrowserAuth = { key: string } | null;
+/** `canOperate`: the session may write (POST /action); reads need only orchestration:read. */
+export type T3BrowserAuth = { key: string; canOperate: boolean } | null;
+type Checked = { verdict: T3BrowserAuth; expiresAt?: number };
 
 const cache = new Map<string, { verdict: T3BrowserAuth; expiresAt: number }>();
 const inFlight = new Map<string, Promise<T3BrowserAuth>>();
@@ -46,9 +51,12 @@ function logCheckError(reason: string): void {
   log("t3-browser-auth", `T3 session check failed (${reason}); T3-cookie requests get 401`);
 }
 
-function remember(hash: string, verdict: T3BrowserAuth): void {
+function remember(hash: string, { verdict, expiresAt }: Checked): void {
   const now = Date.now();
-  cache.set(hash, { verdict, expiresAt: now + (verdict ? PASS_TTL_MS : FAIL_TTL_MS) });
+  let until = now + (verdict ? PASS_TTL_MS : FAIL_TTL_MS);
+  // Never trust a pass past the T3 session's own expiry.
+  if (verdict && expiresAt !== undefined) until = Math.min(until, expiresAt);
+  cache.set(hash, { verdict, expiresAt: until });
   if (cache.size <= CACHE_MAX) return;
   for (const [k, v] of cache) if (v.expiresAt <= now) cache.delete(k);
   // Still full of live entries: drop the oldest (Map keeps insertion order).
@@ -58,7 +66,9 @@ function remember(hash: string, verdict: T3BrowserAuth): void {
   }
 }
 
-async function askT3(origin: string, cookie: string, hash: string): Promise<T3BrowserAuth> {
+const FAIL: Checked = { verdict: null };
+
+async function askT3(origin: string, cookie: string, hash: string): Promise<Checked> {
   let response: Response;
   try {
     response = await fetch(`${origin}/api/auth/session`, {
@@ -70,34 +80,46 @@ async function askT3(origin: string, cookie: string, hash: string): Promise<T3Br
   } catch (err) {
     const name = (err as { name?: unknown } | null)?.name;
     logCheckError(name === "TimeoutError" ? "timeout" : "unreachable");
-    return null;
+    return FAIL;
   }
   if (response.status !== 200) {
     await response.body?.cancel().catch(() => {});
-    return null;
+    return FAIL;
   }
   if (!(response.headers.get("content-type") ?? "").includes("application/json")) {
     await response.body?.cancel().catch(() => {});
-    return null;
+    return FAIL;
   }
   let body: unknown;
   try {
     body = await response.json();
   } catch {
-    return null;
+    return FAIL;
   }
-  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
-  const session = body as { authenticated?: unknown; scopes?: unknown; sessionId?: unknown };
-  if (session.authenticated !== true) return null;
-  if (!Array.isArray(session.scopes) || !session.scopes.includes(REQUIRED_SCOPE)) return null;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return FAIL;
+  const session = body as {
+    authenticated?: unknown;
+    scopes?: unknown;
+    sessionId?: unknown;
+    sessionMethod?: unknown;
+    expiresAt?: unknown;
+  };
+  if (session.authenticated !== true) return FAIL;
+  if (session.sessionMethod !== BROWSER_SESSION_METHOD) return FAIL;
+  if (!Array.isArray(session.scopes) || !session.scopes.includes(READ_SCOPE)) return FAIL;
   const sessionId =
     typeof session.sessionId === "string" && session.sessionId ? session.sessionId : hash;
-  return { key: `t3:${sessionId}` };
+  const expiresAt =
+    typeof session.expiresAt === "string" ? Date.parse(session.expiresAt) : Number.NaN;
+  return {
+    verdict: { key: `t3:${sessionId}`, canOperate: session.scopes.includes(OPERATE_SCOPE) },
+    ...(Number.isFinite(expiresAt) ? { expiresAt } : {}),
+  };
 }
 
 /**
  * Resolve the request's T3 session cookies against T3. Returns the rate-limit
- * key on a pass, null otherwise (fail closed). `origin` is for tests; it is
+ * key and write permission on a pass, null otherwise (fail closed). `origin` is for tests; it is
  * still held to the loopback-only rule.
  */
 export async function t3BrowserAuth(
@@ -112,19 +134,21 @@ export async function t3BrowserAuth(
   if (hit && hit.expiresAt > Date.now()) return hit.verdict;
   const pending = inFlight.get(hash);
   if (pending) return pending;
+  // A flood of distinct cookies must not fan out to T3; not cached.
+  if (inFlight.size >= IN_FLIGHT_MAX) return null;
 
   const target = origin === undefined ? readT3Origin() : validateT3Origin(origin);
   if (!target) {
     logCheckError("no loopback T3 origin in server-runtime.json");
-    remember(hash, null);
+    remember(hash, FAIL);
     return null;
   }
 
   const check = askT3(target, cookie, hash)
-    .catch(() => null)
-    .then((verdict) => {
-      remember(hash, verdict);
-      return verdict;
+    .catch(() => FAIL)
+    .then((checked) => {
+      remember(hash, checked);
+      return checked.verdict;
     })
     .finally(() => inFlight.delete(hash));
   inFlight.set(hash, check);

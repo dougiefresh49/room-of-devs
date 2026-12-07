@@ -127,6 +127,17 @@ function extractToken(req: IncomingMessage, url: URL): string | null {
   return cookies[COOKIE_NAME] ?? null;
 }
 
+/** True when the request has no Origin header or its host matches Host. */
+function sameOriginOrNone(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (origin === undefined) return true;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
 function setAuthCookie(res: ServerResponse, t: string): void {
   res.setHeader("Set-Cookie", `${COOKIE_NAME}=${t}; HttpOnly; SameSite=Strict; Path=/`);
 }
@@ -496,6 +507,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   // session cookie that T3 itself vouches for (#72).
   const reqToken = extractToken(req, url);
   let rateKey: string;
+  let t3ReadOnly = false;
   if (reqToken && tokensEqual(reqToken, token)) {
     rateKey = reqToken;
     // Seed cookie from a successful ?t= page load (and any authenticated hit).
@@ -504,11 +516,20 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     }
   } else {
     const t3 = await t3BrowserAuth(req.headers.cookie);
+    // The client may have gone away (an SSE reconnect) while T3 answered.
+    if (req.destroyed || res.destroyed || res.writableEnded) return;
     if (!t3) {
       unauthorized(res);
       return;
     }
+    // T3's cookie reaches every port on this host, so a write must come from
+    // our own origin. (Static-token path: tailscale serve may rewrite Host, #187.)
+    if (method !== "GET" && method !== "HEAD" && !sameOriginOrNone(req)) {
+      sendJson(res, 403, { ok: false, error: "cross-origin" });
+      return;
+    }
     rateKey = t3.key;
+    t3ReadOnly = !t3.canOperate;
   }
 
   const path = url.pathname;
@@ -730,6 +751,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   }
 
   if (method === "POST" && path === "/action") {
+    if (t3ReadOnly) {
+      sendJson(res, 403, { ok: false, error: "read-only T3 session" });
+      return;
+    }
     if (actionRateLimited(rateKey)) {
       res.setHeader("Retry-After", String(Math.ceil(ACTION_WINDOW_MS / 1000)));
       sendJson(res, 429, { ok: false, error: "rate limited" });
