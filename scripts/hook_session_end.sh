@@ -133,8 +133,12 @@ PY
 fi
 
 STATE_DIR="$STATE_DIR" SESSION_VOICES="$SESSION_VOICES" TEAM_MAP="$TEAM_MAP" \
-SESSION_ID="$SESSION_ID" python3 - <<'PY'
-import json, os, subprocess
+SESSION_ID="$SESSION_ID" SCRIPTS_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib" \
+python3 - <<'PY'
+import json, os, subprocess, sys
+
+sys.path.insert(0, os.environ["SCRIPTS_LIB"])
+from json_map_lock import update_json_map
 
 sid = os.environ["SESSION_ID"]
 state_path = os.path.join(os.environ["STATE_DIR"], f"{sid}.json")
@@ -156,16 +160,17 @@ except FileNotFoundError:
 except OSError:
     pass
 
-# Drop voice binding
-if os.path.isfile(voices_path):
-    try:
-        with open(voices_path, encoding="utf-8") as fh:
-            voices = json.load(fh)
-        if isinstance(voices, dict) and sid in voices:
-            del voices[sid]
-            atomic_write(voices_path, voices)
-    except (OSError, json.JSONDecodeError):
-        pass
+# Drop voice binding, under the map's lock (#144)
+def drop_voice(voices):
+    if sid not in voices:
+        return False
+    del voices[sid]
+    return True
+
+try:
+    update_json_map(voices_path, drop_voice)
+except Exception:
+    pass
 
 # Drop team_map entry only if its tmux session is gone
 if os.path.isfile(team_path):
