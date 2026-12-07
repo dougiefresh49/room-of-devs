@@ -113,7 +113,8 @@ export async function handleDynamicResponse(
 
   // Acks are disposable: try the lock ONCE (before any Gemini call) and
   // skip entirely if playback is in progress — cheap, and doesn't talk over.
-  if (!acquireLock()) {
+  const lock = acquireLock();
+  if (!lock) {
     log("dynamic", "Playback in progress — skipping prompt ack");
     return false;
   }
@@ -160,7 +161,7 @@ export async function handleDynamicResponse(
     log("dynamic", "Stream failed — falling back to cached phrase");
     return await playRandomPhrase(voiceId, "ack", ctx);
   } finally {
-    releaseLock();
+    releaseLock(lock);
   }
 }
 
@@ -239,12 +240,13 @@ export async function handleAskUser(
     // The question chime is room-level "meta" (never session-bound — it must not
     // flip this session's speaking state) and lock-aware: play only while holding
     // the stream lock so it can't talk over a grant/auto-play, else defer the hand.
-    if (acquireLock()) {
+    const chimeLock = acquireLock();
+    if (chimeLock) {
       try {
         log("dynamic", "Announce mode — question chimed, hand raised, no synthesis");
         return await playRandomPhrase(voiceId, "question", "meta");
       } finally {
-        releaseLock();
+        releaseLock(chimeLock);
       }
     }
     if (sessionId) deferAnnounce(sessionId);
@@ -253,7 +255,7 @@ export async function handleAskUser(
   }
 
   // Question readouts carry real content — wait for the lock rather than skip.
-  await waitForLock();
+  const lock = await waitForLock();
   try {
     const character = getCharacter(voiceId);
     const key = process.env.GEMINI_API_KEY;
@@ -325,7 +327,7 @@ Rules:
       return await streamAndPlay(voiceId, spoken, ctx, meta);
     }
   } finally {
-    releaseLock();
+    releaseLock(lock);
   }
 }
 

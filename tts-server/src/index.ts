@@ -21,6 +21,7 @@ import {
   waitForLock,
   releaseLock,
   acquireLock,
+  type LockToken,
 } from "./playback-locks.js";
 import { stopCurrent } from "./player-process.js";
 import { playStreamBuffer, awaitPendingDrain } from "./stream-playback.js";
@@ -95,13 +96,14 @@ function truncateForTTS(text: string, limit = TTS_CHAR_CAP): string {
 async function maybePlayVictoryLine(voiceId: string): Promise<void> {
   if (Math.random() >= 0.25) return;
   if (getPhrasesForVoice(voiceId, "done").length === 0) return;
-  if (!acquireLock()) return;
+  const lock = acquireLock();
+  if (!lock) return;
   try {
     await playRandomPhrase(voiceId, "done", "meta");
   } catch (err: any) {
     log("server", `Victory line skipped: ${err?.message ?? err}`);
   } finally {
-    releaseLock();
+    releaseLock(lock);
   }
 }
 
@@ -130,6 +132,9 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
     return;
   }
 
+  // Set once this item holds the stream lock; the early returns above it
+  // release nothing, so they can't drop another holder's lock.
+  let lock: LockToken | null = null;
   try {
     const item = parseQueueFile(filePath);
     if (!item?.text) {
@@ -194,7 +199,7 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
       }
     }
 
-    await waitForLock();
+    lock = await waitForLock();
 
     // The user may have ended live during the waits above — re-read the flag
     // before anything billable. Stale intermediates retire free; a final for
@@ -318,7 +323,15 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
     // Phone sink retires the queue item as soon as the replay is durably
     // saved — a crash during the playback-window wait must not leave the
     // already-billed item re-buyable in queue/.
-    const onPersisted = sink === "none" ? () => moveToPlayed(filePath) : undefined;
+    // It also frees the stream lock there: the phone's playback window is not
+    // the Mac's, so Mac clips may take the lock during it (#148).
+    const onPersisted =
+      sink === "none"
+        ? () => {
+            moveToPlayed(filePath);
+            if (lock) releaseLock(lock);
+          }
+        : undefined;
 
     // Granted readout: prefer the with-timestamps stream (same cost, free
     // word-level alignment for karaoke captions); fall back to plain streaming
@@ -379,7 +392,7 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
     if (existsSync(filePath)) moveToFailed(filePath);
   } finally {
     clearProcessing(name);
-    releaseLock();
+    if (lock) releaseLock(lock);
   }
 }
 

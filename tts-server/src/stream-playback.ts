@@ -5,7 +5,6 @@ import { log } from "./logger.js";
 import type { TTSStream, WordTiming } from "./elevenlabs.js";
 import { residualTempo } from "./tts-speed.js";
 import { basename } from "path";
-import { releaseLock } from "./playback-locks.js";
 import { saveReplayFile, openReplayWriter, type ReplayMeta } from "./replay-store.js";
 import {
   type PlaybackContext,
@@ -130,11 +129,9 @@ async function playStreamToPhone(
 
   // Credits are spent and the audio is durably saved — retire the queue item
   // NOW, not after the playback window, so a crash mid-wait can't leave it
-  // re-buyable.
+  // re-buyable. The caller also frees the stream lock here: phone playback
+  // doesn't hold it.
   onPersisted?.();
-
-  // Mac audio pipeline is free; phone playback doesn't hold the stream lock.
-  releaseLock();
 
   // Monotonic clock throughout, so a wall-clock jump can't stretch the wait.
   const deadline = startedPerf + phoneGrantDurationMs(alignment, tempoRate) + PHONE_GRANT_SLACK_MS;

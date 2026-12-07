@@ -109,7 +109,8 @@ export function replayLast(nth = 1, speedFactor = 1.0, forSessionId?: string): P
 export function startPlayReplay(file: string, offsetSec = 0): boolean {
   const filePath = join(REPLAY_DIR, file);
   if (!existsSync(filePath)) return false;
-  if (!acquireLock()) return false;
+  const lock = acquireLock();
+  if (!lock) return false;
 
   const { ctx, meta } = loadReplayAttribution(filePath);
   const config = loadConfig();
@@ -155,7 +156,7 @@ export function startPlayReplay(file: string, offsetSec = 0): boolean {
     removePidFiles();
     clearNowPlaying();
     endSessionPlayback(ctx);
-    releaseLock();
+    releaseLock(lock);
   };
   child.on("error", (err) => {
     log("audio", `play_replay ffplay error: ${err.message}`);
