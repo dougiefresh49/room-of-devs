@@ -170,15 +170,16 @@ export function consumePendingPhoneAck(sessionId: string): boolean {
       freshMs?: unknown;
     };
     if (raw?.sessionId !== sessionId) return false;
+    const age = Date.now() - Date.parse(raw.at ?? "");
     // Consume regardless of freshness: a stale marker must not linger and
     // claim some future unrelated prompt. The marker carries its own freshness
-    // window; a T3 reply's never expires (#182).
+    // window; a T3 reply's never expires (#182). Only T3 replies ever wrote a
+    // window above the default (5 min, then 2h in #180), so a marker left on
+    // disk from before #182's deploy never expires either.
     atomicWrite(PENDING_PHONE_ACK_PATH, {});
     if (raw.freshMs === "never") return true;
-    const age = Date.now() - Date.parse(raw.at ?? "");
-    const freshMs =
-      typeof raw.freshMs === "number" && raw.freshMs > 0 ? raw.freshMs : PHONE_ACK_FRESH_MS;
-    return Number.isFinite(age) && age >= 0 && age < freshMs;
+    if (typeof raw.freshMs === "number" && raw.freshMs > PHONE_ACK_FRESH_MS) return true;
+    return Number.isFinite(age) && age >= 0 && age < PHONE_ACK_FRESH_MS;
   } catch {
     return false;
   }
