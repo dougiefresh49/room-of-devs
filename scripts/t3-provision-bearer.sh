@@ -215,7 +215,8 @@ if ! node -e '
         ? token.scope.trim().split(/\s+/).sort().join(" ")
         : "";
       if (grantedScopes !== "orchestration:operate orchestration:read" ||
-          typeof token.access_token !== "string" || !token.access_token) throw new Error();
+          typeof token.access_token !== "string" || !token.access_token ||
+          /\s/.test(token.access_token)) throw new Error();
       // Never replace a working bearer with one whose expiry the daemon cannot
       // read (t3-reply.ts decodes the same way): it would stop phone replies
       // at once and never look due for renewal again.

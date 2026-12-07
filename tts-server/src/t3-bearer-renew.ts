@@ -1,7 +1,7 @@
 import { spawn } from "child_process";
 import { closeSync, existsSync, openSync, utimesSync } from "fs";
 import { homedir } from "os";
-import { dirname, join } from "path";
+import { dirname, join, resolve } from "path";
 import { TTS_DIR } from "./config.js";
 import { log } from "./logger.js";
 import { emitNotice } from "./services/commands.js";
@@ -221,8 +221,12 @@ export function stopT3BearerRenewal(): void {
 
 /** At boot (after a minute) and every 6 hours. */
 export function startT3BearerRenewal(): void {
-  // A scratch instance (config.ts) must never mint against the live ~/.t3.
-  if (process.env.TTS_DIR_OVERRIDE) return;
+  // The script always mints against the live ~/.t3, so only the default
+  // install renews; a scratch instance (TTS_DIR or TTS_DIR_OVERRIDE) never does.
+  if (resolve(TTS_DIR) !== resolve(homedir(), ".cursor", "tts")) {
+    log("t3-renew", "T3 reply bearer renewal is off for a non-default TTS_DIR");
+    return;
+  }
   setTimeout(() => void checkT3BearerRenewal(), FIRST_CHECK_MS).unref?.();
   setInterval(() => void checkT3BearerRenewal(), CHECK_MS).unref?.();
 }
