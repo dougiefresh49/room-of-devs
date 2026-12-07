@@ -97,6 +97,12 @@ class RoomMediaService : MediaLibraryService() {
                 }
                 return state.buildUpon().setPlayerError(publicError).build()
             }
+            // Play on a clip that paused at its own end starts that clip over, as Play does on
+            // STATE_ENDED. Exo would otherwise advance into the next (older) Queue item.
+            override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+                if (playWhenReady && finished()) player.seekTo(player.currentMediaItemIndex, 0)
+                return super.handleSetPlayWhenReady(playWhenReady)
+            }
         }
         session = MediaLibrarySession.Builder(this, publicPlayer, Callback())
             .setSessionActivity(PendingIntent.getActivity(this, 0, Intent(this, SetupActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
@@ -111,9 +117,10 @@ class RoomMediaService : MediaLibraryService() {
             }
             // Every item but the last pauses here instead of advancing; the last also reaches STATE_ENDED.
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                val atEnd = reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM
-                pausedAtEnd = if (atEnd) player.currentMediaItem?.mediaId else null
-                if (atEnd) ackFinished(player.currentMediaItem)
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                    pausedAtEnd = player.currentMediaItem?.mediaId
+                    ackFinished(player.currentMediaItem)
+                } else if (playWhenReady) pausedAtEnd = null // a Pause sent while already paused keeps it
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) ackFinished(player.currentMediaItem)

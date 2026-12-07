@@ -78,7 +78,8 @@ or on `STATE_ENDED` for the last Queue item, never twice for one file.
 Idle or working tiles without pending updates use `GET /replay-list`, filtered
 by session ID and ordered newest first. No grant is sent. The selected clip
 plays alone. Saved replays sit behind it in Queue, newest first, and play only
-when picked there or reached with the track buttons. Unsynthesized messages are
+when picked there or reached with the track buttons; Play after a clip ends
+starts that clip over. Unsynthesized messages are
 never added to Queue. Empty history shows `Nothing to play yet`.
 
 Dismiss sends `dismiss_queue` for the selected thread. Slower toggles local
