@@ -70,30 +70,47 @@ export function isProcessing(basename: string): boolean {
 // <fcntl.h> value, and this daemon only runs on macOS.
 const O_EXLOCK = 0x20;
 const RECLAIM_GUARD = join(TTS_DIR, ".reclaim-guard");
+// A holder keeps the guard for one read and one unlink, so contention clears
+// in microseconds. The cap only matters if a holder is suspended (Ctrl-Z on a
+// CLI play): the daemon's main thread then gives up instead of freezing.
+const GUARD_WAIT_MS = 250;
+const pause = new Int32Array(new SharedArrayBuffer(4));
+
+function openReclaimGuard(): number | null {
+  const deadline = Date.now() + GUARD_WAIT_MS;
+  for (;;) {
+    try {
+      return openSync(
+        RECLAIM_GUARD,
+        constants.O_RDWR | constants.O_CREAT | constants.O_NONBLOCK | O_EXLOCK,
+      );
+    } catch (err: any) {
+      if (err?.code !== "EAGAIN" || Date.now() >= deadline) {
+        log("audio", `takeoverStale: reclaim guard unavailable (${err?.code ?? err})`);
+        return null;
+      }
+      Atomics.wait(pause, 0, 0, 2);
+    }
+  }
+}
 
 /**
  * Remove a stale lock/marker file so its contenders can race to re-create it
  * (createWithPid lets exactly one win). The removal must never hit a fresh
  * claim. A bare unlink, or a rename-then-verify, can: a contender acting on
  * an older read of the dead PID removes or moves the winner's new file (#156).
- * So it happens only under the reclaim guard, and only while the file still
- * holds the content judged stale. A fresh claim can't appear while the stale
- * file sits at the path, and every other remover needs the guard, so the check
- * holds until the unlink. The open blocks while another process holds the
- * guard, which is only ever for the read, compare and unlink below.
+ * So it happens only under the reclaim guard, and only after re-reading the
+ * file there and finding its holder dead. While the guard is held, nobody
+ * else can remove the file and no fresh claim can replace it (the path is
+ * taken), so that read holds until the unlink.
  */
-function takeoverStale(path: string, seen: string): boolean {
-  let fd: number;
-  try {
-    fd = openSync(RECLAIM_GUARD, constants.O_RDWR | constants.O_CREAT | O_EXLOCK);
-  } catch (err: any) {
-    log("audio", `takeoverStale: reclaim guard unavailable (${err?.code ?? err})`);
-    return false;
-  }
+function takeoverStale(path: string): boolean {
+  const fd = openReclaimGuard();
+  if (fd === null) return false;
   try {
     const now = readHolder(path);
     if (now === null) return true; // already gone: the caller's create races fairly
-    if (now.trim() !== seen.trim() || holderAlive(now)) return false; // a fresh claim
+    if (holderAlive(now)) return false; // a fresh claim
     unlinkSync(path);
     return true;
   } catch {
@@ -115,7 +132,7 @@ export function claimProcessing(basename: string): boolean {
   } catch {
     const seen = readHolder(marker);
     if (seen === null || holderAlive(seen)) return false; // released mid-check, or live holder
-    if (!takeoverStale(marker, seen)) return false; // lost the reclaim race
+    if (!takeoverStale(marker)) return false; // lost the reclaim race
     try {
       createWithPid(marker);
       return true;
@@ -157,7 +174,7 @@ export function acquireLock(): LockToken | null {
     // Lock exists — take over only from a dead holder.
     const seen = readHolder(STREAM_LOCK);
     if (seen === null || holderAlive(seen)) return null; // released mid-check (next poll gets it), or live holder
-    if (!takeoverStale(STREAM_LOCK, seen)) return null; // lost the reclaim race
+    if (!takeoverStale(STREAM_LOCK)) return null; // lost the reclaim race
     try {
       return writeLockFile();
     } catch {
