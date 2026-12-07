@@ -13,12 +13,13 @@ on:
     tags: ['android-v*']
   workflow_dispatch:
 
-# Queue, never cancel a running release: cancelling one could leave a tag with
-# no APK. A newer main push still replaces a run that is only pending, so the
-# newest merge always releases and versions only go up.
+# Queue every run, never cancel one: a cancelled release could leave a tag with
+# no APK, and each Android merge gets its own release. GitHub doesn't promise
+# FIFO order, so "Check release tag" below decides which run becomes latest.
 concurrency:
   group: android-release-${{ github.ref }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   release:
@@ -78,15 +79,40 @@ jobs:
           files: android/RoomOfDevs.apk
           generate_release_notes: true
           make_latest: false
+      - name: Check release tag
+        id: release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COUNT: ${{ steps.version.outputs.count }}
+        run: |
+          set -euo pipefail
+          tag="android-v0.1.$COUNT"
+          # A hand-pushed tag may already hold this number on another commit.
+          existing="$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -1 | cut -f1)"
+          if [ -n "$existing" ] && [ "$existing" != "$GITHUB_SHA" ]; then
+            echo "::error::$tag already points at $existing, not $GITHUB_SHA"
+            exit 1
+          fi
+          # Never let an older run that finishes late (or a rerun) take latest.
+          latest="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
+          latest_count="${latest#android-v0.1.}"
+          make_latest=true
+          if [[ "$latest_count" =~ ^[0-9]+$ ]] && (( latest_count > COUNT )); then
+            make_latest=false
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "make_latest=$make_latest" >> "$GITHUB_OUTPUT"
       - name: Release main build
-        if: github.ref == 'refs/heads/main'
+        if: steps.release.outputs.tag != ''
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: android-v0.1.${{ steps.version.outputs.count }}
+          tag_name: ${{ steps.release.outputs.tag }}
           target_commitish: ${{ github.sha }}
           files: android/RoomOfDevs.apk
           generate_release_notes: true
-          make_latest: true
+          make_latest: ${{ steps.release.outputs.make_latest }}
       - name: Remove release keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/room-release.p12"
