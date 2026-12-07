@@ -210,16 +210,18 @@ async function openRpcSocket(
     ws.close();
   };
   signal.addEventListener("abort", onAbort, { once: true });
-  ws.addEventListener("close", () => {
+  // Some Node builds emit `error` with no `close` on a failed upgrade, so
+  // either event settles the socket. Never call ws.close() from here: on a
+  // CONNECTING socket it re-emits `error` synchronously and recurses.
+  let settled = false;
+  const settle = () => {
+    if (settled) return;
+    settled = true;
     signal.removeEventListener("abort", onAbort);
     failAll();
-  });
-  // Some Node builds emit `error` with no `close` on a failed upgrade; settle
-  // on either so the pre-send retry runs instead of waiting out the deadline.
-  ws.addEventListener("error", () => {
-    failAll();
-    ws.close();
-  });
+  };
+  ws.addEventListener("close", settle);
+  ws.addEventListener("error", settle);
   ws.addEventListener("message", (event) => {
     let frames: unknown;
     try {
