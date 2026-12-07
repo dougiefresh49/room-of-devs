@@ -134,12 +134,18 @@ async function playStreamToPhone(
   // Mac audio pipeline is free; phone playback doesn't hold the stream lock.
   releaseLock();
 
-  const waitMs = Math.max(
-    0,
-    startedAtMs + phoneGrantDurationMs(alignment, tempoRate) + PHONE_GRANT_SLACK_MS - Date.now(),
-  );
-  log("audio", `Phone grant ${grantId}: waiting ${Math.round(waitMs / 1000)}s for playback window`);
-  await sleep(waitMs);
+  const deadline = startedAtMs + phoneGrantDurationMs(alignment, tempoRate) + PHONE_GRANT_SLACK_MS;
+  const waitMs = Math.max(0, deadline - Date.now());
+  log("audio", `Phone grant ${grantId}: waiting up to ${Math.round(waitMs / 1000)}s for playback window`);
+  // Poll, not one sleep: phone_done (or a superseding grant) closes our
+  // now-playing frame early, and the serial queue should move on within a
+  // second. Without a sessionId nothing was stamped, so only the clock ends it.
+  while (Date.now() < deadline && (!sessionId || activePhoneGrantId() === grantId)) {
+    await sleep(Math.min(1000, deadline - Date.now()));
+  }
+  if (Date.now() < deadline) {
+    log("audio", `Phone grant ${grantId}: window closed early (${Math.round((deadline - Date.now()) / 1000)}s left)`);
+  }
 
   // Compare-and-set: newer playback (e.g. Mac auto-play) may own now-playing
   // by the time our window closes — never stamp someone else's record.
