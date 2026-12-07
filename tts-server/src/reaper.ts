@@ -19,6 +19,11 @@ const REAPER_MIN_AGE_MS = 2 * 60_000;
 // A phone grant retires the queue file before its audio ends; the card says
 // "speaking" until playback finishes. Past this, treat "speaking" as stale.
 const SPEAKING_HOLD_MS = 15 * 60_000;
+// How long a settled card waits on a live pid for T3 to stop the session
+// (SessionEnd queues the settle-time turn). Bounded: a registry row that
+// outlives its process can point at a reused pid.
+const SETTLE_PID_WAIT_MS = 5 * 60_000;
+const settledSince = new Map<string, number>();
 
 /** One reaper pass. `misses` carries the dead-pid strike count between passes. */
 export function reapRoomCards(misses: Map<string, number>): void {
@@ -31,23 +36,19 @@ export function reapRoomCards(misses: Map<string, number>): void {
     const done = t3Done.get(sid);
     if (done) {
       misses.delete(sid);
+      if (!settledSince.has(sid)) settledSince.set(sid, Date.now());
       // Wait for T3 to stop the session: its SessionEnd hook queues the
       // turn that settled the thread, and needs the card to do it.
       const pid = pids.get(sid);
-      if (pid != null && isPidAlive(pid)) continue;
-      // A queued item is an update the owner hasn't heard (often that same
-      // turn). Keep the card until it plays, is dismissed, or ages out.
-      if (hasQueuedItems(sid)) continue;
-      const speakingAge = sessionStateAgeMs(sid);
-      if (
-        sessionCard(sid)?.state === "speaking" &&
-        speakingAge != null &&
-        speakingAge < SPEAKING_HOLD_MS
-      ) {
-        continue;
-      }
+      const waited = Date.now() - settledSince.get(sid)!;
+      if (pid != null && isPidAlive(pid) && waited < SETTLE_PID_WAIT_MS) continue;
+      if (holdsUnheardUpdate(sid)) continue;
       if (!recordSettledSession(sid, done)) continue; // retry next pass
+      // Re-check after the record write: a SessionEnd ingest may have just
+      // raised the card. The record can stay; the card goes next pass.
+      if (holdsUnheardUpdate(sid)) continue;
       log("server", `Reaping settled T3 card ${sid.slice(0, 12)}`);
+      settledSince.delete(sid);
       cleanupSession(sid);
       continue;
     }
@@ -78,4 +79,18 @@ export function reapRoomCards(misses: Map<string, number>): void {
   for (const sid of [...misses.keys()]) {
     if (!listStateSessionIds().includes(sid)) misses.delete(sid);
   }
+  for (const sid of [...settledSince.keys()]) {
+    if (!t3Done.has(sid)) settledSince.delete(sid);
+  }
+}
+
+/**
+ * A settled card stays while it holds an update the owner hasn't heard
+ * (often the turn that settled the thread): a queued item, or audio still
+ * playing (a phone grant retires the queue file before its audio ends).
+ */
+function holdsUnheardUpdate(sid: string): boolean {
+  if (hasQueuedItems(sid)) return true;
+  const age = sessionStateAgeMs(sid);
+  return sessionCard(sid)?.state === "speaking" && age != null && age < SPEAKING_HOLD_MS;
 }

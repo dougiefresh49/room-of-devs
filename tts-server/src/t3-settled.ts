@@ -4,7 +4,7 @@ import { TTS_DIR, loadSessionVoices } from "./config.js";
 import { getCharacter } from "./dynamic-response.js";
 import { log } from "./logger.js";
 import { projectsForSessions, resolveEffectiveVoices } from "./session-voice.js";
-import { restoreSdkCard, restoreSessionVoice, sessionCard } from "./state.js";
+import { isSdkCard, restoreSdkCard, restoreSessionVoice, sessionCard } from "./state.js";
 import { t3ActiveThreads, type T3DoneThread } from "./t3-thread-state.js";
 
 // Sessions whose room card was cleaned because their T3 thread was settled
@@ -52,6 +52,7 @@ function isSettledSession(sid: string, e: any): e is SettledSession {
     typeof e === "object" &&
     e.sessionId === sid &&
     typeof e.threadId === "string" &&
+    !e.threadId.includes("\0") &&
     typeof e.title === "string" &&
     typeof e.name === "string" &&
     typeof e.cleanedAt === "string" &&
@@ -152,9 +153,12 @@ export function restoreUnsettledT3Cards(): string[] {
           changed = true;
           continue;
         }
-        const hadCard = sessionCard(sid) !== null;
-        if (!hadCard) restoreSdkCard(sid, entry.name);
-        if (!sessionCard(sid)) continue; // write failed: keep the record, retry
+        const card = sessionCard(sid);
+        // A late playback write can recreate the card without the sdk flag;
+        // put it back so the card keeps its T3 reply controls.
+        if (!card || !isSdkCard(sid)) restoreSdkCard(sid, card?.name ?? entry.name);
+        if (!isSdkCard(sid)) continue; // write failed: keep the record, retry
+        const hadCard = card !== null;
         if (entry.voiceId) restoreSessionVoice(sid, entry.voiceId);
         delete map[sid];
         changed = true;
