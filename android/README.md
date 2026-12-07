@@ -76,8 +76,10 @@ and the colored status words can render differently in the car. The DHU route
 further down shows real Android Auto but needs the owner once (a Google
 sign-in).
 
-Never tap a thread row whose state is `hand_raised`: that sends a grant, which
-bills Gemini and ElevenLabs. Project tiles are free (browse only).
+Tap project tiles only, never a thread row. Tiles are browse only and free. A
+row reads Done whether its tap replays a saved clip (free) or grants a waiting
+update (`hand_raised`, which bills Gemini and ElevenLabs), so the screen can't
+tell you which one a tap would do.
 
 Every command below runs from `android/`, with this environment:
 
@@ -88,7 +90,8 @@ export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/c
 ui() { adb shell 'uiautomator dump /sdcard/ui.xml >/dev/null && cat /sdcard/ui.xml'; }
 tap_text() {  # tap the center of the first on-screen node whose text is exactly $1
   ui | grep -Eo "text=\"$1\"[^>]*bounds=\"[^\"]*\"" | head -1 | grep -Eo '[0-9]+' | tail -4 \
-    | paste -sd' ' - | { read x1 y1 x2 y2; adb shell input tap $(( (x1+x2)/2 )) $(( (y1+y2)/2 )); }
+    | paste -sd' ' - | { read x1 y1 x2 y2; [ -n "$y2" ] || { echo "no node: $1" >&2; return 1; }
+                        adb shell input tap $(( (x1+x2)/2 )) $(( (y1+y2)/2 )); }
 }
 ```
 
@@ -98,9 +101,12 @@ above).
 
 ### AAOS emulator setup (once)
 
+`sdkmanager` comes from the SDK's `cmdline-tools` package (Android Studio's SDK
+Manager installs it, or `brew install --cask android-commandlinetools`).
+
 ```sh
 yes | sdkmanager --licenses
-sdkmanager "emulator" "system-images;android-34-ext9;android-automotive;arm64-v8a"
+sdkmanager "platform-tools" "emulator" "system-images;android-34-ext9;android-automotive;arm64-v8a"
 echo no | avdmanager create avd -n room_aaos \
   -k "system-images;android-34-ext9;android-automotive;arm64-v8a" -d automotive_1024p_landscape
 ```
@@ -168,7 +174,7 @@ ran up to that point:
 sdkmanager "extras;google;auto" "system-images;android-35;google_apis_playstore;arm64-v8a"
 echo no | avdmanager create avd -n room_auto \
   -k "system-images;android-35;google_apis_playstore;arm64-v8a" -d pixel_7
-emulator -avd room_auto -no-audio -no-boot-anim -no-snapshot-save &
+emulator -avd room_auto -port 5554 -no-audio -no-boot-anim -no-snapshot-save &
 export ANDROID_SERIAL=emulator-5554
 adb wait-for-device
 until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 3; done
