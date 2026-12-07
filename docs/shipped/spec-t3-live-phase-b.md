@@ -244,5 +244,6 @@ find its session (client "Room of Devs daemon"; the id changes on every renewal;
 `<T3.app>` is the bundle running the T3 server) with
 `ELECTRON_RUN_AS_NODE=1 "<T3.app>/Contents/MacOS/<bin>" \
 "<T3.app>/Contents/Resources/app.asar/apps/server/dist/bin.mjs" \
-auth session list --base-dir "$HOME/.t3"`, revoke it with the same command's
-`auth session revoke <id> --base-dir "$HOME/.t3"`, then delete the bearer file.
+auth session list --base-dir "$HOME/.t3"`. Right after a renewal the previous
+bearer stays valid for up to 7 days, so revoke every session with that client
+(`auth session revoke <id> --base-dir "$HOME/.t3"`), then delete the bearer file.

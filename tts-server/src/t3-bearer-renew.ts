@@ -1,11 +1,11 @@
 import { spawn } from "child_process";
-import { existsSync } from "fs";
+import { closeSync, existsSync, openSync, utimesSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
 import { TTS_DIR } from "./config.js";
 import { log } from "./logger.js";
 import { emitNotice } from "./services/commands.js";
-import { invalidateT3BearerCache, t3BearerState } from "./t3-reply.js";
+import { T3_AUTH_REV_PATH, invalidateT3BearerCache, t3BearerState } from "./t3-reply.js";
 
 // AGENTS.md "Standing sign-offs" (#183): the daemon re-runs the installed
 // provisioning script once the T3 reply bearer is under 7 days from expiry.
@@ -98,25 +98,35 @@ function runScript(scriptPath: string): Promise<{ ok: boolean; reason: string }>
       clearTimeout(killTimer);
       resolve({ ok, reason });
     };
+    // Its own process group, so a timeout reaches the T3 CLI it is waiting on
+    // too, and bash's cleanup trap gets to run.
     const child = spawn("/bin/bash", [scriptPath], {
       cwd: homedir(),
       env,
       stdio: ["ignore", "ignore", "pipe"],
+      detached: true,
     });
+    const killGroup = (signal: NodeJS.Signals) => {
+      try {
+        if (child.pid) process.kill(-child.pid, signal);
+      } catch {
+        /* already gone */
+      }
+    };
     // The script's own messages are fixed `t3-provision-bearer: <reason>`
     // lines; its CLI children write to /dev/null, so no credential reaches here.
     child.stderr?.on("data", (chunk: Buffer) => {
       stderr = (stderr + chunk.toString("utf-8")).slice(-400);
     });
-    // On SIGTERM bash runs its cleanup trap (revoking a half-made admin
-    // session) once the current child returns, so wait for close; the caller
-    // judges the outcome from the bearer file, not from this flag.
+    // SIGTERM to the group ends the CLI or node step bash is waiting on, then
+    // bash's trap revokes a half-made admin session. Wait for close; the
+    // caller judges the outcome from the bearer file, not from this flag.
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
+      killGroup("SIGTERM");
       killTimer = setTimeout(() => {
-        child.kill("SIGKILL");
+        killGroup("SIGKILL");
         finish(false, "timed out");
       }, KILL_GRACE_MS);
     }, RUN_TIMEOUT_MS);
@@ -134,15 +144,23 @@ function runScript(scriptPath: string): Promise<{ ok: boolean; reason: string }>
 }
 
 /** Consequence first, so a truncated banner still says what broke. */
-function failureMessage(expired: boolean, expires: string, reason: string): string {
+function failureMessage(
+  expired: boolean,
+  expires: string,
+  reason: string,
+  willRetry: boolean,
+): string {
   const when = expired ? `stopped at ${expires}` : `stop at ${expires}`;
-  return `Phone replies to T3 cards ${when}: bearer renewal failed (${reason}). Retrying every 6 hours.`;
+  const next = willRetry ? "Retrying every 6 hours." : "Not retrying; needs a look.";
+  return `Phone replies to T3 cards ${when}: bearer renewal failed (${reason}). ${next}`;
 }
 
 /** One check: renew when due, notify Doug when renewal fails. Never throws. */
 export async function checkT3BearerRenewal(opts: RenewOptions = {}): Promise<RenewOutcome> {
   if (running) return "busy";
   const now = opts.now ?? Date.now();
+  // Fresh read: a by-hand renewal seconds ago must not look due from cache.
+  invalidateT3BearerCache();
   const state = t3BearerState();
   if (!t3BearerRenewalDue(state, now)) return "not_due";
 
@@ -161,16 +179,26 @@ export async function checkT3BearerRenewal(opts: RenewOptions = {}): Promise<Ren
     // expiry is a failure (an undecodable token would otherwise read "not due").
     const renewed = after.present && after.expMs !== null && after.expMs - now >= RENEW_WINDOW_MS;
     if (renewed) {
+      // The script touches this too; touching again makes sure state-watch
+      // rebroadcasts the card as replyable even if its touch failed.
+      try {
+        closeSync(openSync(T3_AUTH_REV_PATH, "a"));
+        const t = new Date();
+        utimesSync(T3_AUTH_REV_PATH, t, t);
+      } catch {
+        /* the bearer cache is already invalidated */
+      }
       log("t3-renew", `T3 reply bearer renewed; expires ${centralTime(after.expMs!)}`);
       return "renewed";
     }
     const reason = result.ok ? "no fresh bearer was installed" : result.reason;
     log("t3-renew", `T3 reply bearer renewal failed: ${reason}`);
-    notify(failureMessage(state.expMs! <= now, expires, reason));
+    // An unreadable new bearer is never "due" again, so no retry would come.
+    notify(failureMessage(state.expMs! <= now, expires, reason, t3BearerRenewalDue(after, now)));
     return "failed";
   } catch (err: any) {
     log("t3-renew", `T3 reply bearer renewal error: ${err?.message ?? err}`);
-    notify(failureMessage(state.expMs! <= now, expires, "renewal error"));
+    notify(failureMessage(state.expMs! <= now, expires, "renewal error", true));
     return "failed";
   } finally {
     running = false;
