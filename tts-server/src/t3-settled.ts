@@ -4,7 +4,13 @@ import { TTS_DIR, loadSessionVoices } from "./config.js";
 import { getCharacter, voiceIdForCharacterName } from "./dynamic-response.js";
 import { log } from "./logger.js";
 import { projectsForSessions, resolveEffectiveVoices } from "./session-voice.js";
-import { isSdkCard, restoreSdkCard, restoreSessionVoice, sessionCard } from "./state.js";
+import {
+  hasQueuedItems,
+  isSdkCard,
+  restoreSdkCard,
+  restoreSessionVoice,
+  sessionCard,
+} from "./state.js";
 import { t3ActiveThreads, type T3DoneThread } from "./t3-thread-state.js";
 
 // Sessions whose room card was cleaned because their T3 thread was settled
@@ -169,6 +175,9 @@ export function restoreUnsettledT3Cards(): string[] {
         if (current && current !== sid) {
           // Unsettled, but a new session drives it now; that one gets its
           // own card from its hooks. Restoring this one would be a ghost.
+          // An unheard update keeps the record (and its Settled card, which
+          // grants it) until it plays, is dismissed or ages out (#166).
+          if (hasQueuedItems(sid)) continue;
           delete map[sid];
           changed = true;
           continue;

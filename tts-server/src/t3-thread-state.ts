@@ -274,7 +274,7 @@ export function t3LastAssistantText(threadId: string): string | null {
   const sql = `SELECT json_object('text', json_extract(payload_json,'$.text'))
 FROM orchestration_v2_projection_messages
 WHERE thread_id = ${sqlStr(threadId)} AND role = 'assistant' AND streaming = 0
-  AND trim(COALESCE(json_extract(payload_json,'$.text'), '')) != ''
+  AND trim(COALESCE(json_extract(payload_json,'$.text'), ''), ' ' || char(9, 10, 13)) != ''
 ORDER BY created_at DESC, message_id DESC LIMIT 1;`;
   try {
     const line = queryT3(store.db, sql)?.[0];

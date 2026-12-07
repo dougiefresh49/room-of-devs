@@ -109,6 +109,15 @@ function hasNewerLiveItem(name: string, sessionId: string): boolean {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/**
+ * A settled T3 thread (#166): recorded by the reaper, or reported done by
+ * T3's own store before the reaper records it (the turn that settled it).
+ */
+function isSettledThread(sessionId: string): boolean {
+  if (settledEntry(sessionId)) return true;
+  return isSdkCard(sessionId) && t3DoneSessionIds([sessionId]).has(sessionId);
+}
+
 async function processQueueFile(filePath: string, auto = false): Promise<void> {
   const name = basename(filePath);
 
@@ -161,12 +170,7 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
     // in queue/ for a tap on the phone's Settled tab, which grants it. T3's
     // own store covers the turn that settled it, queued before the reaper
     // records the thread.
-    if (
-      auto &&
-      sessionId &&
-      (settledEntry(sessionId) ||
-        (isSdkCard(sessionId) && t3DoneSessionIds([sessionId]).has(sessionId)))
-    ) {
+    if (auto && sessionId && isSettledThread(sessionId)) {
       log("server", `settled thread — leaving ${name} queued for a tap`);
       return;
     }
@@ -237,6 +241,12 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
       return;
     }
 
+    // T3 may have settled the thread while this item waited on the lock.
+    if (auto && sessionId && isSettledThread(sessionId)) {
+      log("server", `settled during lock wait — leaving ${name} queued for a tap`);
+      return;
+    }
+
     // Admission re-check for grants, post-lock but pre-Gemini: a phone grant
     // releases the stream lock right after saving (its playback window is the
     // phone's, not the Mac's), so a grant that queued up behind it must not
@@ -244,6 +254,13 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
     if (process.env.CR_GRANTED === "1") {
       const activeGrant = activePhoneGrantId();
       if (activeGrant && activeGrant !== name) {
+        // A staged say item (Settled "Play latest") has no queue to wait in;
+        // retire it so the next tap can stage a fresh one.
+        if (item.source === "say") {
+          log("server", `Phone grant ${activeGrant} window open — retiring ${name}, tap again`);
+          moveToPlayed(filePath);
+          return;
+        }
         log("server", `Phone grant ${activeGrant} window open — leaving ${name} queued`);
         return;
       }

@@ -157,11 +157,13 @@ export function App() {
     .filter((s) => s.queued)
     .map((s) => s.sessionId)
     .join(",");
-  const settledPlayingSid = settled.some((s) => s.sessionId === nowPlaying?.sessionId)
-    ? (nowPlaying?.sessionId ?? null)
-    : null;
+  // A settled session's playback: its start, its saved clip, and its end.
+  const settledPlayingKey =
+    nowPlaying && settled.some((s) => s.sessionId === nowPlaying.sessionId)
+      ? `${nowPlaying.sessionId}|${nowPlaying.replayFile ?? ""}|${nowPlaying.endedAt ?? ""}`
+      : null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the keys are the triggers.
-  useEffect(() => refreshReplays(), [settledQueuedKey, settledPlayingSid, refreshReplays]);
+  useEffect(() => refreshReplays(), [settledQueuedKey, settledPlayingKey, refreshReplays]);
   // Raised hands stay visible from the Settled tab, on the Active trigger.
   const raisedCount = roomAgents.filter((a) => a.state === "hand_raised").length;
 
