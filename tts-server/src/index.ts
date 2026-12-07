@@ -38,6 +38,7 @@ import { startMobileHttp, stopMobileHttp } from "./mobile-http.js";
 import { startDnd, stopDnd } from "./dnd.js";
 import { startInterpreter, stopInterpreter } from "./interpreter/service.js";
 import { reapRoomCards } from "./reaper.js";
+import { restoreUnsettledT3Cards } from "./t3-settled.js";
 import {
   rotateLogIfLarge,
   runStartupRetention,
@@ -517,6 +518,18 @@ const reaperTimer = setInterval(() => {
 }, REAPER_MS);
 reaperTimer.unref?.();
 
+// Unsettling a T3 thread brings its card back (#102). Its own short cadence
+// so the avatar returns within seconds; a no-op while nothing is recorded.
+const RESTORE_MS = 10_000;
+const restoreTimer = setInterval(() => {
+  try {
+    restoreUnsettledT3Cards();
+  } catch (err: any) {
+    log("server", `restore error: ${err?.message ?? err}`);
+  }
+}, RESTORE_MS);
+restoreTimer.unref?.();
+
 const watcher = watch(QUEUE_DIR, {
   ignoreInitial: true,
 });
@@ -577,6 +590,7 @@ for (const evt of ["add", "change", "unlink"] as const) {
 process.on("SIGTERM", () => {
   log("server", "SIGTERM — shutting down");
   clearInterval(reaperTimer);
+  clearInterval(restoreTimer);
   watcher.close();
   sessionsWatcher.close();
   stopInterpreter();
@@ -592,6 +606,7 @@ process.on("SIGTERM", () => {
 process.on("SIGINT", () => {
   log("server", "SIGINT — shutting down");
   clearInterval(reaperTimer);
+  clearInterval(restoreTimer);
   watcher.close();
   sessionsWatcher.close();
   stopInterpreter();

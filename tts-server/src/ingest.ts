@@ -66,44 +66,76 @@ function extractAssistantText(transcriptPath: string): string | null {
   return null;
 }
 
-// Exclusive lock (O_EXCL file) around the dedup compare-and-write. The Stop
-// hook and a settled T3 thread's SessionEnd can ingest the same turn at the
-// same moment; without it both read the old hash and both queue (#102).
-// A lock older than 10s is a crashed ingest's leftover and is taken over.
-function lockDedup(lockPath: string): (() => void) | null {
-  const deadline = Date.now() + 3000;
-  const nap = new Int32Array(new SharedArrayBuffer(4));
-  for (;;) {
-    try {
-      closeSync(openSync(lockPath, "wx"));
-      return () => {
-        try {
-          unlinkSync(lockPath);
-        } catch {}
-      };
-    } catch (err: any) {
-      if (err?.code !== "EEXIST") return null;
+// SessionEnd for a settled T3 thread (CR_SETTLE_FINAL=1, #102) speaks only a
+// turn that finished (end_turn) in the last 10 minutes: never an interrupted
+// turn's progress text, which the live tailer may already have spoken, and
+// never an old reply that ended while listening was off.
+const SETTLE_FINAL_MAX_AGE_MS = 10 * 60 * 1000;
+
+function settleFinalText(transcriptPath: string): string | null {
+  try {
+    const lines = readFileSync(transcriptPath, "utf-8").split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      // Bookkeeping rows (system, cost-state, ...) trail a finished turn.
+      if (entry.type !== "assistant" && entry.type !== "user") continue;
+      if (entry.type !== "assistant" || entry.message?.stop_reason !== "end_turn") return null;
+      const at = Date.parse(entry.timestamp ?? "");
+      if (!(Date.now() - at <= SETTLE_FINAL_MAX_AGE_MS)) return null;
+      const texts: string[] = [];
+      for (const block of entry.message?.content ?? []) {
+        if (typeof block === "string" && block.trim()) texts.push(block.trim());
+        else if (block?.type === "text" && block.text?.trim()) texts.push(block.text.trim());
+      }
+      return texts.length > 0 ? texts.join("\n\n") : null;
     }
-    try {
-      if (Date.now() - statSync(lockPath).mtimeMs > 10_000) unlinkSync(lockPath);
-    } catch {}
-    if (Date.now() > deadline) return null;
-    Atomics.wait(nap, 0, 0, 50);
+  } catch (err: any) {
+    log("ingest", `Error reading transcript: ${err.message}`);
   }
+  return null;
+}
+
+const CLAIM_STALE_MS = 60 * 60 * 1000;
+
+// A crashed ingest's claim blocks only its own text; later ingests of other
+// texts sweep it. A live claim is milliseconds old, so this never races one.
+function sweepStaleClaims(shortSession: string, keepHash: string): void {
+  const prefix = `.cc_claim_${shortSession}_`;
+  try {
+    for (const f of readdirSync(TTS_DIR)) {
+      if (!f.startsWith(prefix) || f === `${prefix}${keepHash}`) continue;
+      const p = join(TTS_DIR, f);
+      if (Date.now() - statSync(p).mtimeMs > CLAIM_STALE_MS) unlinkSync(p);
+    }
+  } catch {}
 }
 
 // Keyed by session so two sessions finishing with the same text ("Done.")
-// don't dedup across each other.
+// don't dedup across each other. The Stop hook and a settled T3 thread's
+// SessionEnd can ingest the same turn at once (#102), so the compare-and-
+// write runs under a per-turn claim: an O_EXCL file named by the text's
+// hash. Only the claim holder may queue the turn, and it re-reads the last
+// hash after claiming, so a turn another ingest already finished is caught
+// too. A claim is never taken over (no stale-lock race); fail closed.
 function isDuplicate(text: string, shortSession: string): boolean {
   const dedupFile = join(TTS_DIR, `.last_cc_hash_${shortSession}`);
   const hash = createHash("md5").update(text).digest("hex").slice(0, 12);
-  const unlock = lockDedup(`${dedupFile}.lock`);
-  // Fail closed: no lock means another ingest may be queueing this turn.
-  if (!unlock) {
-    log("ingest", `Dedup lock busy for ${shortSession}, skipping`);
+  const claim = join(TTS_DIR, `.cc_claim_${shortSession}_${hash}`);
+  try {
+    closeSync(openSync(claim, "wx"));
+  } catch (err: any) {
+    log("ingest", `Turn already claimed by another ingest (${err?.code ?? err}), skipping`);
     return true;
   }
   try {
+    sweepStaleClaims(shortSession, hash);
     try {
       if (existsSync(dedupFile)) {
         const last = readFileSync(dedupFile, "utf-8").trim();
@@ -113,7 +145,9 @@ function isDuplicate(text: string, shortSession: string): boolean {
     writeFileSync(dedupFile, hash);
     return false;
   } finally {
-    unlock();
+    try {
+      unlinkSync(claim);
+    } catch {}
   }
 }
 
@@ -178,13 +212,15 @@ if (!transcriptPath || !existsSync(transcriptPath)) {
 
 // The transcript may still be flushing when the Stop hook fires — retry
 // briefly instead of a fixed sleep (usually returns on the first pass).
-let text: string | null = extractAssistantText(transcriptPath);
+const settleFinal = process.env.CR_SETTLE_FINAL === "1";
+const extract = settleFinal ? settleFinalText : extractAssistantText;
+let text: string | null = extract(transcriptPath);
 for (let attempt = 0; !text && attempt < 5; attempt++) {
   await new Promise((r) => setTimeout(r, 200));
-  text = extractAssistantText(transcriptPath);
+  text = extract(transcriptPath);
 }
 if (!text) {
-  log("ingest", "No assistant text in transcript");
+  log("ingest", settleFinal ? "Settle: no fresh completed turn to queue" : "No assistant text in transcript");
   process.exit(0);
 }
 

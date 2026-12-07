@@ -5,12 +5,12 @@ import { getCharacter } from "./dynamic-response.js";
 import { log } from "./logger.js";
 import { projectsForSessions, resolveEffectiveVoices } from "./session-voice.js";
 import { restoreSdkCard, restoreSessionVoice, sessionCard } from "./state.js";
-import { t3ActiveThreadIds, type T3DoneThread } from "./t3-thread-state.js";
+import { t3ActiveThreads, type T3DoneThread } from "./t3-thread-state.js";
 
 // Sessions whose room card was cleaned because their T3 thread was settled
 // (or archived/deleted), kept for a few days so an unsettle can bring the
 // card back (#102) and a settled list can show them (#134). Keyed by Claude
-// session id; the daemon's reaper is the only writer.
+// session id; the daemon (reaper + restore pass) is the only writer.
 export const T3_SETTLED_PATH = join(TTS_DIR, "t3_settled.json");
 
 /** How long a settled session stays restorable (matches the queue's age-out). */
@@ -48,7 +48,8 @@ function readSettledRaw(): SettledMap {
 function unexpired(map: SettledMap, now: number): SettledMap {
   const out: SettledMap = {};
   for (const [sid, entry] of Object.entries(map)) {
-    if (!entry?.threadId) continue;
+    // One bad row must not take the others down with it.
+    if (!entry || entry.sessionId !== sid || typeof entry.threadId !== "string") continue;
     const expires = Date.parse(entry.expiresAt);
     if (Number.isFinite(expires) && expires > now) out[sid] = entry;
   }
@@ -66,8 +67,11 @@ function writeSettled(map: SettledMap): void {
   renameSync(tmp, T3_SETTLED_PATH);
 }
 
-/** Remember a settled session. Call BEFORE cleanupSession: it reads the card and voice. */
-export function recordSettledSession(sessionId: string, thread: T3DoneThread): void {
+/**
+ * Remember a settled session. Call BEFORE cleanupSession: it reads the card
+ * and voice. False when the write failed, so the caller keeps the card.
+ */
+export function recordSettledSession(sessionId: string, thread: T3DoneThread): boolean {
   try {
     const card = sessionCard(sessionId);
     const voiceId = loadSessionVoices()[sessionId] ?? null;
@@ -87,16 +91,19 @@ export function recordSettledSession(sessionId: string, thread: T3DoneThread): v
       expiresAt: new Date(now + T3_SETTLED_TTL_MS).toISOString(),
     };
     writeSettled(map);
+    return true;
   } catch (err: any) {
     log("server", `recordSettledSession(${sessionId.slice(0, 12)}) failed: ${err?.message ?? err}`);
+    return false;
   }
 }
 
 /**
- * Reaper pass: drop expired entries, and bring back the card of every
- * recorded session whose T3 thread is active again (unsettled). A session
- * that already has a card again (its hooks fired first) just leaves the
- * record. Returns the restored session ids.
+ * Restore pass (index.ts, every few seconds): drop expired entries, and
+ * bring back the card of every recorded session whose T3 thread is active
+ * again (unsettled) and still driven by that session. A session that has a
+ * card again (its hooks fired first), or whose thread moved to a new
+ * session, just leaves the record. Returns the restored session ids.
  */
 export function restoreUnsettledT3Cards(): string[] {
   const restored: string[] = [];
@@ -117,11 +124,20 @@ export function restoreUnsettledT3Cards(): string[] {
     }
 
     if (pending.length > 0) {
-      const active = t3ActiveThreadIds(pending.map((e) => e.threadId));
+      const active = t3ActiveThreads(pending.map((e) => e.threadId));
       for (const entry of pending) {
         if (!active.has(entry.threadId)) continue;
-        if (entry.voiceId) restoreSessionVoice(entry.sessionId, entry.voiceId);
+        const current = active.get(entry.threadId);
+        if (current && current !== entry.sessionId) {
+          // Unsettled, but a new session drives it now; that one gets its
+          // own card from its hooks. Restoring this one would be a ghost.
+          delete map[entry.sessionId];
+          changed = true;
+          continue;
+        }
         restoreSdkCard(entry.sessionId, entry.name);
+        if (!sessionCard(entry.sessionId)) continue; // write failed: keep the record, retry
+        if (entry.voiceId) restoreSessionVoice(entry.sessionId, entry.voiceId);
         delete map[entry.sessionId];
         changed = true;
         restored.push(entry.sessionId);

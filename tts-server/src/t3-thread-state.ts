@@ -17,23 +17,33 @@ const T3_USERDATA = join(homedir(), ".t3", "userdata");
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Both shapes expose s(sid, thread_id) and t(thread_id, project_id, title,
-// settled, archived_at, deleted_at) to the queries below.
+// settled, archived_at, deleted_at, updated_at, current_sid) to the queries
+// below. current_sid is the Claude session of the thread's active provider
+// thread (v2 only; NULL when unknown).
 const V2_CTE = `WITH s(sid, thread_id) AS (
   SELECT json_extract(payload_json,'$.nativeThreadRef.nativeId'), thread_id
   FROM orchestration_v2_projection_provider_threads WHERE thread_id IS NOT NULL
   UNION
   SELECT json_extract(resume_cursor_json,'$.resume'), thread_id FROM provider_session_runtime
-), t(thread_id, project_id, title, settled, archived_at, deleted_at) AS (
-  SELECT thread_id, project_id, title, json_extract(payload_json,'$.settledOverride'),
-    archived_at, deleted_at
-  FROM orchestration_v2_projection_threads
+), t(thread_id, project_id, title, settled, archived_at, deleted_at, updated_at, current_sid) AS (
+  SELECT th.thread_id, th.project_id, th.title, json_extract(th.payload_json,'$.settledOverride'),
+    th.archived_at, th.deleted_at, th.updated_at,
+    (SELECT json_extract(p.payload_json,'$.nativeThreadRef.nativeId')
+     FROM orchestration_v2_projection_provider_threads p
+     WHERE p.provider_thread_id = th.active_provider_thread_id)
+  FROM orchestration_v2_projection_threads th
 )`;
 const V1_CTE = `WITH s(sid, thread_id) AS (
   SELECT json_extract(resume_cursor_json,'$.resume'), thread_id FROM provider_session_runtime
-), t(thread_id, project_id, title, settled, archived_at, deleted_at) AS (
-  SELECT thread_id, project_id, title, settled_override, archived_at, deleted_at
+), t(thread_id, project_id, title, settled, archived_at, deleted_at, updated_at, current_sid) AS (
+  SELECT thread_id, project_id, title, settled_override, archived_at, deleted_at, updated_at, NULL
   FROM projection_threads
 )`;
+
+/** A SQL string literal (T3 thread ids carry ':' and '%', so escape, don't filter). */
+function sqlStr(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
 
 /** The live T3 store and its CTE, re-checked per call (T3 can migrate under us). */
 function t3Store(): { db: string; cte: string } | null {
@@ -89,7 +99,7 @@ export interface T3DoneThread {
 /**
  * Of the given Claude sessionIds, the ones whose T3 thread the owner is done
  * with (explicitly settled, archived, or deleted), each with that thread's id
- * and title (the newest thread id when a session has several). Sessions with
+ * and title (the most recently updated thread when a session has several). Sessions with
  * no T3 thread row are NOT returned — absence means unknown, not done.
  * Best-effort: any sqlite failure returns an empty map (the inactivity TTL
  * still governs).
@@ -101,7 +111,7 @@ export function t3DoneSessionIds(sessionIds: string[]): Map<string, T3DoneThread
   if (ids.length === 0 || !store) return done;
   const inList = ids.map((s) => `'${s}'`).join(",");
   const sql = `${store.cte}
-SELECT s.sid, json_object('threadId', MAX(t.thread_id), 'title', t.title)
+SELECT s.sid, json_object('updatedAt', MAX(t.updated_at), 'threadId', t.thread_id, 'title', t.title)
 FROM s JOIN t ON t.thread_id = s.thread_id
 WHERE s.sid IN (${inList})
 GROUP BY 1
@@ -127,23 +137,29 @@ HAVING SUM(CASE WHEN t.settled='settled'
 
 /**
  * Of the given T3 thread ids, the ones that exist and are active again (not
- * settled, archived or deleted): an unsettle. Positive evidence only: a
- * missing row or a sqlite failure leaves the thread out.
+ * settled, archived or deleted): an unsettle. Each maps to the Claude session
+ * now driving the thread, or null when T3 doesn't say. Positive evidence
+ * only: a missing row or a sqlite failure leaves the thread out.
  */
-export function t3ActiveThreadIds(threadIds: string[]): Set<string> {
-  const active = new Set<string>();
-  const ids = threadIds.filter((t) => /^[A-Za-z0-9_-]{1,128}$/.test(t));
+export function t3ActiveThreads(threadIds: string[]): Map<string, string | null> {
+  const active = new Map<string, string | null>();
   const store = t3Store();
-  if (ids.length === 0 || !store) return active;
-  const inList = ids.map((t) => `'${t}'`).join(",");
+  if (threadIds.length === 0 || !store) return active;
   const sql = `${store.cte}
-SELECT thread_id FROM t
-WHERE thread_id IN (${inList})
+SELECT thread_id, COALESCE(current_sid, '') FROM t
+WHERE thread_id IN (${threadIds.map(sqlStr).join(",")})
   AND deleted_at IS NULL
   AND archived_at IS NULL
   AND settled IS NOT 'settled';`;
   try {
-    for (const id of queryT3(store.db, sql) ?? []) active.add(id);
+    for (const line of queryT3(store.db, sql, ["-separator", "\t"]) ?? []) {
+      const tab = line.lastIndexOf("\t");
+      if (tab < 0) {
+        active.set(line, null);
+        continue;
+      }
+      active.set(line.slice(0, tab), line.slice(tab + 1) || null);
+    }
   } catch {
     /* best-effort */
   }

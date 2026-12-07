@@ -30,5 +30,9 @@ if [ -f "$SERVER_DIR/src/ingest.ts" ] && tsx_available; then
     tsx_exec src/ingest.ts
 fi
 
+# Settle-final (hook_session_end.sh) needs the Node ingest's per-turn claim
+# and completed-turn check; the bash fallback has neither, so skip it.
+[ "${CR_SETTLE_FINAL:-}" = "1" ] && exit 0
+
 # Fallback to bash script
 exec bash "$SCRIPTS_DIR/ingest_claude_code.sh"

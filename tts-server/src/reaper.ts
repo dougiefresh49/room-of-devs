@@ -2,13 +2,13 @@ import { log } from "./logger.js";
 import { isPidAlive, registryPidBySessionId } from "./session-catalog.js";
 import {
   cleanupSession,
+  hasQueuedItems,
   isSdkCard,
   listStateSessionIds,
-  sessionCard,
   sessionStateAgeMs,
   SDK_CARD_TTL_MS,
 } from "./state.js";
-import { recordSettledSession, restoreUnsettledT3Cards } from "./t3-settled.js";
+import { recordSettledSession } from "./t3-settled.js";
 import { t3DoneSessionIds } from "./t3-thread-state.js";
 
 // Room-card reaper: Terminal.app quit can skip SessionEnd. Two consecutive
@@ -18,8 +18,6 @@ const REAPER_MIN_AGE_MS = 2 * 60_000;
 
 /** One reaper pass. `misses` carries the dead-pid strike count between passes. */
 export function reapRoomCards(misses: Map<string, number>): void {
-  // Unsettled T3 threads get their card back first, so this pass sees it.
-  restoreUnsettledT3Cards();
   const pids = registryPidBySessionId();
   const allSids = listStateSessionIds();
   // T3 Settle/archive/delete is the explicit "done with this thread" signal
@@ -29,13 +27,15 @@ export function reapRoomCards(misses: Map<string, number>): void {
     const done = t3Done.get(sid);
     if (done) {
       misses.delete(sid);
-      // A raised hand is an update the owner hasn't heard (often the turn
-      // that settled the thread). Keep the card until it plays, is
-      // dismissed, or ages out of the queue.
-      const state = sessionCard(sid)?.state;
-      if (state === "hand_raised" || state === "speaking") continue;
+      // Wait for T3 to stop the session: its SessionEnd hook queues the
+      // turn that settled the thread, and needs the card to do it.
+      const pid = pids.get(sid);
+      if (pid != null && isPidAlive(pid)) continue;
+      // A queued item is an update the owner hasn't heard (often that same
+      // turn). Keep the card until it plays, is dismissed, or ages out.
+      if (hasQueuedItems(sid)) continue;
+      if (!recordSettledSession(sid, done)) continue; // retry next pass
       log("server", `Reaping settled T3 card ${sid.slice(0, 12)}`);
-      recordSettledSession(sid, done);
       cleanupSession(sid);
       continue;
     }

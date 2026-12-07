@@ -112,10 +112,11 @@ PY
     fi
     if [ "$VERDICT" = "settled" ]; then
         # The turn that settled the thread can end without a Stop hook (#102).
-        # Run the Stop ingest now: its per-session dedup hash (locked) skips a
-        # turn Stop already queued, and it honors the listening flag.
+        # Run the Stop ingest in settle-final mode: it queues only a turn that
+        # completed in the last 10 minutes, its per-turn claim skips a turn
+        # Stop already queued, and it honors the listening flag.
         log "T3 thread settled: ingesting final turn, leaving card to the reaper ($SESSION_ID, reason=$REASON)"
-        printf '%s' "$PAYLOAD" | bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/hook_stop.sh" >/dev/null 2>&1 || true
+        printf '%s' "$PAYLOAD" | CR_SETTLE_FINAL=1 bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/hook_stop.sh" >/dev/null 2>&1 || true
         exit 0
     fi
 fi

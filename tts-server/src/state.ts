@@ -216,6 +216,11 @@ export function purgeSessionQueue(sessionId: string): number {
   return moved;
 }
 
+/** True while the session has a CC queue item waiting (or mid-playback). */
+export function hasQueuedItems(sessionId: string): boolean {
+  return sessionHasQueuedItems(sessionId.slice(0, 12));
+}
+
 /** The card's name and state, or null when the session has no card. */
 export function sessionCard(sessionId: string): { name: string; state: SessionState } | null {
   const card = readState(sessionId);
