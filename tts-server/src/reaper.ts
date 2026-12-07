@@ -2,15 +2,15 @@ import { log } from "./logger.js";
 import { isPidAlive, registryPidBySessionId } from "./session-catalog.js";
 import {
   cleanupSession,
+  hasQueuedItems,
   isSdkCard,
   listStateSessionIds,
-  recomputeAfterPlayback,
   restoreSdkCard,
   sessionCard,
   sessionStateAgeMs,
   SDK_CARD_TTL_MS,
 } from "./state.js";
-import { recordSettledSession } from "./t3-settled.js";
+import { loadSettledSessions, recordSettledSession } from "./t3-settled.js";
 import { t3DoneSessionIds, t3UnsettledSessions } from "./t3-thread-state.js";
 
 // Room-card reaper: Terminal.app quit can skip SessionEnd. Two consecutive
@@ -97,21 +97,25 @@ export function reapRoomCards(misses: Map<string, number>): void {
 /**
  * Active lists every thread T3 hasn't settled (#189), so give a card back to
  * each one that has none: reaped by the old idle TTL, pruned at a boot, or
- * never raised. Its queued update, if any, raises the card again. A card
- * this pass reaped as settled waits a pass: T3 unsettled it between the two
- * reads, and the settled record's restore (#102) brings it back whole.
+ * never raised. Its queued update, if any, raises the card again. Two waits:
+ * a card this pass reaped as settled (T3 unsettled it between the two reads;
+ * the settled record's restore, #102, brings it back whole), and a thread
+ * whose earlier session's Settled record still holds an unheard update (it
+ * plays from there, #166; a second card would offer the same turn twice).
  */
 function restoreUnsettledThreadCards(
-  unsettled: Map<string, { title: string }>,
+  unsettled: Map<string, { threadId: string; title: string }>,
   reapedSettled: Set<string>,
 ): void {
   const have = new Set(listStateSessionIds());
+  const settledThreads = new Set(Object.values(loadSettledSessions()).map((e) => e.threadId));
   for (const [sid, thread] of unsettled) {
-    if (have.has(sid) || reapedSettled.has(sid)) continue;
-    restoreSdkCard(sid, thread.title || sid.slice(0, 12));
-    // A Stop hook can queue and raise the card between the restore's derive
-    // and its write; re-derive so that raised hand isn't written over.
-    recomputeAfterPlayback(sid);
+    if (have.has(sid) || reapedSettled.has(sid) || settledThreads.has(thread.threadId)) continue;
+    const name = thread.title || sid.slice(0, 12);
+    restoreSdkCard(sid, name);
+    // A Stop hook can queue its update between the restore's derive and its
+    // write; derive again so the hand stays raised.
+    if (sessionCard(sid)?.state === "idle" && hasQueuedItems(sid)) restoreSdkCard(sid, name);
     if (sessionCard(sid)) log("server", `T3 thread not settled: card for ${sid.slice(0, 12)}`);
   }
 }

@@ -194,13 +194,13 @@ WHERE thread_id IN (${threadIds.map(sqlStr).join(",")})
  * Every T3 thread the owner hasn't settled, archived or deleted, keyed by the
  * Claude session driving it now (#189): T3's own settled state, not an idle
  * TTL, decides whether such a thread is on Active. Top-level Claude threads
- * only; a subagent thread is its parent's work (#167). Empty without a v2
- * store; null when the query fails, so callers fall back to the inactivity
- * TTL and hold off on anything they can't undo.
+ * only; a subagent thread is its parent's work (#167). Empty on a Mac without
+ * T3. Null when T3 is installed but its v2 store can't be read, so callers
+ * fall back to the inactivity TTL and hold off on anything they can't undo.
  */
 export function t3UnsettledSessions(): Map<string, T3DoneThread> | null {
   const store = t3Store();
-  if (!store || store.cte !== V2_CTE) return new Map();
+  if (!store || store.cte !== V2_CTE) return existsSync(T3_USERDATA) ? null : new Map();
   const sql = `SELECT json_extract(p.payload_json,'$.nativeThreadRef.nativeId'),
   json_object('threadId', th.thread_id, 'title', th.title)
 FROM orchestration_v2_projection_threads th
