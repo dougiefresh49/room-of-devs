@@ -10,7 +10,7 @@ import {
 } from "fs";
 import { STREAM_LOCK, PROCESSING_DIR, TTS_DIR } from "./config.js";
 import { log } from "./logger.js";
-import { join } from "path";
+import { dirname, join } from "path";
 
 /**
  * Whether the PID written in a lock or marker file names a live process.
@@ -44,7 +44,9 @@ function readHolder(path: string): string | null {
  * a crashed holder and take it over (#156).
  */
 function createWithPid(path: string): void {
-  const tmp = `${path}.new.${process.pid}`;
+  // Short name in the same directory: a 255-byte queue basename plus a suffix
+  // would pass the macOS filename limit.
+  const tmp = join(dirname(path), `.new.${process.pid}`);
   writeFileSync(tmp, String(process.pid));
   try {
     linkSync(tmp, path);
