@@ -54,12 +54,22 @@ fi
 # signal — reason=other either way — so we read T3's db.) The daemon's reaper
 # cleans a settled card and records it so an unsettle can bring it back
 # (tts-server/src/reaper.ts), so this hook leaves the card alone.
-if [ -f "$STATE_DIR/$SESSION_ID.json" ]; then
-    VERDICT=$(STATE_FILE="$STATE_DIR/$SESSION_ID.json" SESSION_ID="$SESSION_ID" python3 - <<'PY' 2>/dev/null || echo cleanup
+# The reaper may clean a settled card before this hook runs; its record in
+# t3_settled.json still marks the session as a T3 one.
+SETTLED_RECORD="$TTS_DIR/t3_settled.json"
+if [ -f "$STATE_DIR/$SESSION_ID.json" ] || grep -qs "\"$SESSION_ID\"" "$SETTLED_RECORD"; then
+    VERDICT=$(STATE_FILE="$STATE_DIR/$SESSION_ID.json" SETTLED_RECORD="$SETTLED_RECORD" \
+        SESSION_ID="$SESSION_ID" python3 - <<'PY' 2>/dev/null || echo cleanup
 import json, os, sqlite3
 
 try:
     sdk = json.load(open(os.environ["STATE_FILE"], encoding="utf-8")).get("sdk") is True
+except FileNotFoundError:
+    try:
+        record = json.load(open(os.environ["SETTLED_RECORD"], encoding="utf-8"))
+        sdk = isinstance(record, dict) and os.environ["SESSION_ID"] in record
+    except Exception:
+        sdk = False
 except Exception:
     sdk = False
 if not sdk:

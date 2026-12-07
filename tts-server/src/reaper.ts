@@ -5,6 +5,7 @@ import {
   hasQueuedItems,
   isSdkCard,
   listStateSessionIds,
+  sessionCard,
   sessionStateAgeMs,
   SDK_CARD_TTL_MS,
 } from "./state.js";
@@ -15,6 +16,9 @@ import { t3DoneSessionIds } from "./t3-thread-state.js";
 // dead-pid passes required; cards younger than 2 min are never reaped (team.sh
 // bind can take ~90s). Side-effectful — NOT inside buildSnapshot().
 const REAPER_MIN_AGE_MS = 2 * 60_000;
+// A phone grant retires the queue file before its audio ends; the card says
+// "speaking" until playback finishes. Past this, treat "speaking" as stale.
+const SPEAKING_HOLD_MS = 15 * 60_000;
 
 /** One reaper pass. `misses` carries the dead-pid strike count between passes. */
 export function reapRoomCards(misses: Map<string, number>): void {
@@ -34,6 +38,14 @@ export function reapRoomCards(misses: Map<string, number>): void {
       // A queued item is an update the owner hasn't heard (often that same
       // turn). Keep the card until it plays, is dismissed, or ages out.
       if (hasQueuedItems(sid)) continue;
+      const speakingAge = sessionStateAgeMs(sid);
+      if (
+        sessionCard(sid)?.state === "speaking" &&
+        speakingAge != null &&
+        speakingAge < SPEAKING_HOLD_MS
+      ) {
+        continue;
+      }
       if (!recordSettledSession(sid, done)) continue; // retry next pass
       log("server", `Reaping settled T3 card ${sid.slice(0, 12)}`);
       cleanupSession(sid);

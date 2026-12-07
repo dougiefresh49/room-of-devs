@@ -124,7 +124,8 @@ HAVING SUM(CASE WHEN t.settled='settled'
       if (tab < 0) continue;
       try {
         const row = JSON.parse(line.slice(tab + 1)) as T3DoneThread;
-        if (row.threadId) done.set(line.slice(0, tab), { threadId: row.threadId, title: row.title ?? "" });
+        if (row.threadId)
+          done.set(line.slice(0, tab), { threadId: row.threadId, title: row.title ?? "" });
       } catch {
         /* skip malformed row */
       }

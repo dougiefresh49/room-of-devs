@@ -67,12 +67,13 @@ function extractAssistantText(transcriptPath: string): string | null {
 }
 
 // SessionEnd for a settled T3 thread (CR_SETTLE_FINAL=1, #102) speaks only a
-// turn that finished (end_turn) in the last 10 minutes: never an interrupted
-// turn's progress text, which the live tailer may already have spoken, and
-// never an old reply that ended while listening was off.
+// turn that finished (end_turn) in the last 10 minutes and that no Stop hook
+// ran for: never an interrupted turn's progress text, which the live tailer
+// may already have spoken, and never a turn Stop already decided (queued,
+// deduped, or skipped with listening off; hook_stop.sh stamps the marker).
 const SETTLE_FINAL_MAX_AGE_MS = 10 * 60 * 1000;
 
-function settleFinalText(transcriptPath: string): string | null {
+function settleFinalText(transcriptPath: string, shortSession: string): string | null {
   try {
     const lines = readFileSync(transcriptPath, "utf-8").split("\n");
     for (let i = lines.length - 1; i >= 0; i--) {
@@ -89,6 +90,11 @@ function settleFinalText(transcriptPath: string): string | null {
       if (entry.type !== "assistant" || entry.message?.stop_reason !== "end_turn") return null;
       const at = Date.parse(entry.timestamp ?? "");
       if (!(Date.now() - at <= SETTLE_FINAL_MAX_AGE_MS)) return null;
+      try {
+        if (statSync(join(TTS_DIR, `.stop_seen_${shortSession}`)).mtimeMs >= at) return null;
+      } catch {
+        /* no Stop has run for this session */
+      }
       const texts: string[] = [];
       for (const block of entry.message?.content ?? []) {
         if (typeof block === "string" && block.trim()) texts.push(block.trim());
@@ -213,14 +219,19 @@ if (!transcriptPath || !existsSync(transcriptPath)) {
 // The transcript may still be flushing when the Stop hook fires — retry
 // briefly instead of a fixed sleep (usually returns on the first pass).
 const settleFinal = process.env.CR_SETTLE_FINAL === "1";
-const extract = settleFinal ? settleFinalText : extractAssistantText;
+const extract = settleFinal
+  ? (path: string) => settleFinalText(path, sessionId.slice(0, 12))
+  : extractAssistantText;
 let text: string | null = extract(transcriptPath);
 for (let attempt = 0; !text && attempt < 5; attempt++) {
   await new Promise((r) => setTimeout(r, 200));
   text = extract(transcriptPath);
 }
 if (!text) {
-  log("ingest", settleFinal ? "Settle: no fresh completed turn to queue" : "No assistant text in transcript");
+  log(
+    "ingest",
+    settleFinal ? "Settle: no fresh completed turn to queue" : "No assistant text in transcript",
+  );
   process.exit(0);
 }
 
@@ -264,7 +275,9 @@ log("ingest", `Queued: ${filename} (${text.length} chars)`);
 // first — muted sessions never raise hands. setSessionState keeps the existing
 // raisedAt if already raised (supersede keeps FIFO position).
 if (sessionId !== "unknown" && !loadMutedSessions().includes(sessionId)) {
-  setSessionState(sessionId, "hand_raised");
+  // Settle-final runs for a T3 card the reaper may already have cleaned; the
+  // raised card must stay sdk so the settled reaper holds it, not the pid one.
+  setSessionState(sessionId, "hand_raised", settleFinal ? { sdk: true } : undefined);
 }
 
 const scriptsDir = join(TTS_DIR, "scripts");

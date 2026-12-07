@@ -35,30 +35,45 @@ export interface SettledSession {
 
 export type SettledMap = Record<string, SettledSession>;
 
-function readSettledRaw(): SettledMap {
+/** The file as stored; null when it exists but can't be read, so no writer clobbers it. */
+function readSettledRaw(): Record<string, unknown> | null {
   try {
     if (!existsSync(T3_SETTLED_PATH)) return {};
-    const raw = JSON.parse(readFileSync(T3_SETTLED_PATH, "utf-8")) as SettledMap;
-    return raw && typeof raw === "object" ? raw : {};
+    const raw = JSON.parse(readFileSync(T3_SETTLED_PATH, "utf-8"));
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
   } catch {
-    return {};
+    return null;
   }
 }
 
-function unexpired(map: SettledMap, now: number): SettledMap {
+function isSettledSession(sid: string, e: any): e is SettledSession {
+  return (
+    !!e &&
+    typeof e === "object" &&
+    e.sessionId === sid &&
+    typeof e.threadId === "string" &&
+    typeof e.title === "string" &&
+    typeof e.name === "string" &&
+    typeof e.cleanedAt === "string" &&
+    typeof e.expiresAt === "string" &&
+    (e.voiceId === null || typeof e.voiceId === "string")
+  );
+}
+
+// One bad row must not take the others down with it.
+function unexpired(raw: Record<string, unknown>, now: number): SettledMap {
   const out: SettledMap = {};
-  for (const [sid, entry] of Object.entries(map)) {
-    // One bad row must not take the others down with it.
-    if (!entry || entry.sessionId !== sid || typeof entry.threadId !== "string") continue;
+  for (const [sid, entry] of Object.entries(raw)) {
+    if (!isSettledSession(sid, entry)) continue;
     const expires = Date.parse(entry.expiresAt);
     if (Number.isFinite(expires) && expires > now) out[sid] = entry;
   }
   return out;
 }
 
-/** Unexpired settled sessions, keyed by session id. */
+/** Unexpired settled sessions, keyed by session id (empty when unreadable). */
 export function loadSettledSessions(now = Date.now()): SettledMap {
-  return unexpired(readSettledRaw(), now);
+  return unexpired(readSettledRaw() ?? {}, now);
 }
 
 function writeSettled(map: SettledMap): void {
@@ -69,16 +84,22 @@ function writeSettled(map: SettledMap): void {
 
 /**
  * Remember a settled session. Call BEFORE cleanupSession: it reads the card
- * and voice. False when the write failed, so the caller keeps the card.
+ * and voice. False when the file can't be read or written, so the caller
+ * keeps the card and retries next pass.
  */
 export function recordSettledSession(sessionId: string, thread: T3DoneThread): boolean {
   try {
+    const raw = readSettledRaw();
+    if (!raw) {
+      log("server", `t3_settled.json unreadable; not recording ${sessionId.slice(0, 12)} yet`);
+      return false;
+    }
     const card = sessionCard(sessionId);
     const voiceId = loadSessionVoices()[sessionId] ?? null;
     const projects = projectsForSessions([{ sessionId, sdk: true }]);
     const effective = resolveEffectiveVoices([sessionId], projects).get(sessionId)?.voiceId;
     const now = Date.now();
-    const map = loadSettledSessions(now);
+    const map = unexpired(raw, now);
     map[sessionId] = {
       sessionId,
       threadId: thread.threadId,
@@ -101,50 +122,45 @@ export function recordSettledSession(sessionId: string, thread: T3DoneThread): b
 /**
  * Restore pass (index.ts, every few seconds): drop expired entries, and
  * bring back the card of every recorded session whose T3 thread is active
- * again (unsettled) and still driven by that session. A session that has a
- * card again (its hooks fired first), or whose thread moved to a new
- * session, just leaves the record. Returns the restored session ids.
+ * again (unsettled) and still driven by that session. A record stays while
+ * its thread is still settled, even if a card reappeared (a late playback
+ * write): the reaper re-records that card. It leaves the file when the
+ * thread is active again, or moved to a new session. Returns the restored
+ * session ids.
  */
 export function restoreUnsettledT3Cards(): string[] {
   const restored: string[] = [];
   try {
     const raw = readSettledRaw();
+    if (!raw) return restored; // unreadable: leave it for a later pass
     const map = unexpired(raw, Date.now());
     let changed = Object.keys(map).length !== Object.keys(raw).length;
-
-    const pending: SettledSession[] = [];
-    for (const entry of Object.values(map)) {
-      if (sessionCard(entry.sessionId)) {
-        if (entry.voiceId) restoreSessionVoice(entry.sessionId, entry.voiceId);
-        delete map[entry.sessionId];
-        changed = true;
-      } else {
-        pending.push(entry);
-      }
-    }
-
-    if (pending.length > 0) {
-      const active = t3ActiveThreads(pending.map((e) => e.threadId));
-      for (const entry of pending) {
-        if (!active.has(entry.threadId)) continue;
+    const entries = Object.values(map);
+    if (entries.length > 0) {
+      const active = t3ActiveThreads(entries.map((e) => e.threadId));
+      for (const entry of entries) {
+        if (!active.has(entry.threadId)) continue; // still settled, or unknown
+        const sid = entry.sessionId;
         const current = active.get(entry.threadId);
-        if (current && current !== entry.sessionId) {
+        if (current && current !== sid) {
           // Unsettled, but a new session drives it now; that one gets its
           // own card from its hooks. Restoring this one would be a ghost.
-          delete map[entry.sessionId];
+          delete map[sid];
           changed = true;
           continue;
         }
-        restoreSdkCard(entry.sessionId, entry.name);
-        if (!sessionCard(entry.sessionId)) continue; // write failed: keep the record, retry
-        if (entry.voiceId) restoreSessionVoice(entry.sessionId, entry.voiceId);
-        delete map[entry.sessionId];
+        const hadCard = sessionCard(sid) !== null;
+        if (!hadCard) restoreSdkCard(sid, entry.name);
+        if (!sessionCard(sid)) continue; // write failed: keep the record, retry
+        if (entry.voiceId) restoreSessionVoice(sid, entry.voiceId);
+        delete map[sid];
         changed = true;
-        restored.push(entry.sessionId);
-        log("server", `T3 thread unsettled: restored card ${entry.sessionId.slice(0, 12)}`);
+        if (!hadCard) {
+          restored.push(sid);
+          log("server", `T3 thread unsettled: restored card ${sid.slice(0, 12)}`);
+        }
       }
     }
-
     if (changed) writeSettled(map);
   } catch (err: any) {
     log("server", `restoreUnsettledT3Cards failed: ${err?.message ?? err}`);

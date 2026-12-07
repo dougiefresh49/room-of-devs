@@ -16,6 +16,16 @@ LOG_FILE="$TTS_DIR/logs/hook.log"
 
 mkdir -p "$(dirname "$LOG_FILE")"
 
+PAYLOAD="$(cat)"
+
+# Stop-seen marker (#102), stamped before any check below: a settled T3
+# thread's SessionEnd ingests only a turn that ended after the last Stop, so
+# whatever Stop decides here (listening off, duplicate, bash fallback) stands.
+if [ "${CR_SETTLE_FINAL:-}" != "1" ] &&
+    [[ $PAYLOAD =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([A-Za-z0-9-]{12}) ]]; then
+    touch "$TTS_DIR/.stop_seen_${BASH_REMATCH[1]}" 2>/dev/null || true
+fi
+
 # Check listening flag
 LISTENING_FLAG="$TTS_DIR/listening.enabled"
 if [ -f "$LISTENING_FLAG" ]; then
@@ -27,7 +37,7 @@ fi
 # Prefer Node.js ingest (faster, no python subprocess overhead)
 if [ -f "$SERVER_DIR/src/ingest.ts" ] && tsx_available; then
     cd "$SERVER_DIR"
-    tsx_exec src/ingest.ts
+    tsx_exec src/ingest.ts <<<"$PAYLOAD"
 fi
 
 # Settle-final (hook_session_end.sh) needs the Node ingest's per-turn claim
@@ -35,4 +45,4 @@ fi
 [ "${CR_SETTLE_FINAL:-}" = "1" ] && exit 0
 
 # Fallback to bash script
-exec bash "$SCRIPTS_DIR/ingest_claude_code.sh"
+exec bash "$SCRIPTS_DIR/ingest_claude_code.sh" <<<"$PAYLOAD"

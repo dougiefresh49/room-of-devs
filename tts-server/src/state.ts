@@ -303,9 +303,12 @@ export function seedStateOnStartup(): void {
       const sid = f.slice(0, -5);
       if (!liveIds.has(sid)) {
         // Keep sdk-harness cards (T3 threads) until their inactivity TTL —
-        // their process being gone is normal, not a dead session.
+        // their process being gone is normal, not a dead session. One with a
+        // queued item stays for the reaper to decide, so the item isn't
+        // swept as an orphan at boot (#102).
         const age = sessionStateAgeMs(sid);
         if (isSdkCard(sid) && age != null && age < SDK_CARD_TTL_MS) continue;
+        if (isSdkCard(sid) && sessionHasQueuedItems(sid.slice(0, 12))) continue;
         try {
           unlinkSync(join(STATE_DIR, f));
           log("state", `Pruned dead session state: ${sid.slice(0, 12)}`);
