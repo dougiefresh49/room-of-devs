@@ -73,7 +73,7 @@ jobs:
           name: RoomOfDevs
           path: android/RoomOfDevs.apk
       - name: Attach tagged release
-        if: startsWith(github.ref, 'refs/tags/android-v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/android-v')
         uses: softprops/action-gh-release@v3
         with:
           files: android/RoomOfDevs.apk
@@ -96,7 +96,11 @@ jobs:
             exit 1
           fi
           # Never let an older run that finishes late (or a rerun) take latest.
-          latest="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
+          if ! latest="$(gh release view --json tagName -q .tagName 2> "$RUNNER_TEMP/latest.err")"; then
+            # Only "no latest release yet" may promote; any other error stops the run.
+            grep -q 'release not found' "$RUNNER_TEMP/latest.err" || { cat "$RUNNER_TEMP/latest.err"; exit 1; }
+            latest=""
+          fi
           latest_count="${latest#android-v0.1.}"
           make_latest=true
           if [[ "$latest_count" =~ ^[0-9]+$ ]] && (( latest_count > COUNT )); then
@@ -113,6 +117,8 @@ jobs:
           files: android/RoomOfDevs.apk
           generate_release_notes: true
           make_latest: ${{ steps.release.outputs.make_latest }}
+          # A rerun keeps the APK already attached instead of deleting it first.
+          overwrite_files: false
       - name: Remove release keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/room-release.p12"
