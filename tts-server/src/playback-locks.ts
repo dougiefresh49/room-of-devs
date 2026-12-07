@@ -1,33 +1,91 @@
-import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, renameSync } from "fs";
+import { readFileSync, writeFileSync, unlinkSync, mkdirSync, renameSync, linkSync } from "fs";
 import { STREAM_LOCK, PROCESSING_DIR } from "./config.js";
 import { log } from "./logger.js";
 import { join } from "path";
 
-export function isProcessing(basename: string): boolean {
-  const marker = join(PROCESSING_DIR, basename);
-  if (!existsSync(marker)) return false;
-  const pid = readFileSync(marker, "utf-8").trim();
+/**
+ * Whether the PID written in a lock or marker file names a live process.
+ * Empty, zero, negative or non-numeric content names nobody: Number("") is 0,
+ * and process.kill(0, 0) probes our own process group and succeeds, so an empty
+ * lock left by a holder killed mid-create used to read as live forever (#156).
+ */
+export function holderAlive(content: string): boolean {
+  const pid = Number(content.trim());
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
-    process.kill(Number(pid), 0);
+    process.kill(pid, 0);
     return true;
   } catch {
     return false;
   }
 }
 
+function readHolder(path: string): string | null {
+  try {
+    return readFileSync(path, "utf-8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Exclusive-create `path` holding our PID; throws (EEXIST) when it exists.
+ * The PID goes into a private temp file that is hard-linked into place, so the
+ * file never exists empty: a contender can't mistake a create in progress for
+ * a crashed holder and take it over (#156).
+ */
+function createWithPid(path: string): void {
+  const tmp = `${path}.new.${process.pid}`;
+  writeFileSync(tmp, String(process.pid));
+  try {
+    linkSync(tmp, path);
+  } finally {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      /* inert leftover */
+    }
+  }
+}
+
+export function isProcessing(basename: string): boolean {
+  const content = readHolder(join(PROCESSING_DIR, basename));
+  return content !== null && holderAlive(content);
+}
+
 /**
  * Atomically remove a stale lock/marker file so exactly ONE contender may
  * proceed to re-create it. A bare unlink+wx pair races: two processes can
  * both observe the stale file, both unlink (the second deleting the first's
- * fresh claim), and both win. rename() is atomic — only one succeeds; the
- * loser gets ENOENT and must back off.
+ * fresh claim), and both win. rename() is atomic, so only one rename of the
+ * stale file succeeds, but a contender that read the same dead PID a moment
+ * later can still rename away the winner's FRESH file (#156). So after the
+ * rename, the moved file must still hold the content judged stale; if not,
+ * it was someone's live claim and goes back.
  */
-function takeoverStale(path: string): boolean {
+function takeoverStale(path: string, seen: string): boolean {
   const quarantine = `${path}.stale.${process.pid}`;
   try {
     renameSync(path, quarantine);
   } catch {
     return false; // another process won the takeover (or holder came back)
+  }
+  const moved = readHolder(quarantine);
+  if (moved === null || moved.trim() !== seen.trim()) {
+    // link, not rename: if a third contender created the file meanwhile,
+    // fail instead of clobbering its claim.
+    try {
+      linkSync(quarantine, path);
+    } catch (err: any) {
+      log(
+        "audio",
+        `takeoverStale: could not restore a live claim on ${path} (${err?.code ?? err})`,
+      );
+    }
+    try {
+      unlinkSync(quarantine);
+    } catch {}
+    return false;
   }
   try {
     unlinkSync(quarantine);
@@ -44,13 +102,14 @@ export function claimProcessing(basename: string): boolean {
   mkdirSync(PROCESSING_DIR, { recursive: true });
   const marker = join(PROCESSING_DIR, basename);
   try {
-    writeFileSync(marker, String(process.pid), { flag: "wx" });
+    createWithPid(marker);
     return true;
   } catch {
-    if (isProcessing(basename)) return false; // live holder
-    if (!takeoverStale(marker)) return false; // lost the reclaim race
+    const seen = readHolder(marker);
+    if (seen === null || holderAlive(seen)) return false; // released mid-check, or live holder
+    if (!takeoverStale(marker, seen)) return false; // lost the reclaim race
     try {
-      writeFileSync(marker, String(process.pid), { flag: "wx" });
+      createWithPid(marker);
       return true;
     } catch {
       return false;
@@ -74,7 +133,7 @@ export type LockToken = symbol;
 let heldToken: LockToken | null = null;
 
 function writeLockFile(): LockToken {
-  writeFileSync(STREAM_LOCK, String(process.pid), { flag: "wx" });
+  createWithPid(STREAM_LOCK);
   heldToken = Symbol("stream-lock");
   return heldToken;
 }
@@ -88,13 +147,9 @@ export function acquireLock(): LockToken | null {
     return writeLockFile();
   } catch {
     // Lock exists — take over only from a dead holder.
-    try {
-      process.kill(Number(readFileSync(STREAM_LOCK, "utf-8").trim()), 0);
-      return null; // live holder
-    } catch {
-      /* holder dead or lock unreadable — reclaim below */
-    }
-    if (!takeoverStale(STREAM_LOCK)) return null; // lost the reclaim race
+    const seen = readHolder(STREAM_LOCK);
+    if (seen === null || holderAlive(seen)) return null; // released mid-check (next poll gets it), or live holder
+    if (!takeoverStale(STREAM_LOCK, seen)) return null; // lost the reclaim race
     try {
       return writeLockFile();
     } catch {
@@ -118,13 +173,8 @@ export function waitForLock(timeoutMs = 600_000): Promise<LockToken> {
         resolve(token);
       } else if (Date.now() - start > timeoutMs) {
         // Only steal from a dead holder; if it's alive, keep waiting.
-        let holderAlive = false;
-        try {
-          const pid = Number(readFileSync(STREAM_LOCK, "utf-8").trim());
-          process.kill(pid, 0);
-          holderAlive = true;
-        } catch {}
-        const stolen = holderAlive ? null : acquireLock();
+        const seen = readHolder(STREAM_LOCK);
+        const stolen = seen !== null && holderAlive(seen) ? null : acquireLock();
         if (stolen) {
           // acquireLock's wx path does the dead-holder takeover atomically —
           // a raw overwrite here could clobber a lock someone else just won.
