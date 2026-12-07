@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "fs";
 import { join } from "path";
 import { TTS_DIR, loadSessionVoices } from "./config.js";
-import { getCharacter } from "./dynamic-response.js";
+import { getCharacter, voiceIdForCharacterName } from "./dynamic-response.js";
 import { log } from "./logger.js";
 import { projectsForSessions, resolveEffectiveVoices } from "./session-voice.js";
 import { isSdkCard, restoreSdkCard, restoreSessionVoice, sessionCard } from "./state.js";
@@ -84,12 +84,17 @@ export function settledEntry(sessionId: string): SettledSession | null {
 
 /**
  * The voice a settled session spoke in, for a play after its card (and with
- * it the session's own voice binding) was cleaned (#166). Null while the
+ * it the session's own voice binding) was cleaned (#166): its own binding
+ * when it had one, else the persona its card showed (a project or default
+ * voice, which a settled thread can no longer resolve). Null while the
  * session still has a binding, so the normal resolution wins.
  */
 export function settledVoiceId(sessionId: string): string | null {
   if (!sessionId || loadSessionVoices()[sessionId]) return null;
-  return settledEntry(sessionId)?.voiceId ?? null;
+  const entry = settledEntry(sessionId);
+  if (!entry) return null;
+  if (entry.voiceId) return entry.voiceId;
+  return typeof entry.character === "string" ? voiceIdForCharacterName(entry.character) : null;
 }
 
 function writeSettled(map: SettledMap): void {
