@@ -27,8 +27,8 @@ export type T3ReplyFailureCode =
 
 export type T3ReplyResult =
   | { ok: true; sequence: number }
-  // `ambiguous` = the dispatch POST may have been accepted (network/timeout at
-  // or after the send), so T3 might still run the turn. The caller MUST keep
+  // `ambiguous` = the dispatch request may have been accepted (network/timeout
+  // at or after the send), so T3 might still run the turn. The caller MUST keep
   // the phone-ack marker in that case, or the turn's UserPromptSubmit bills a
   // dynamic voice response.
   | { ok: false; code: T3ReplyFailureCode; ambiguous: boolean };
@@ -158,9 +158,100 @@ class ReplyFailure {
   constructor(
     readonly code: T3ReplyFailureCode,
     readonly retryable = false,
-    // The dispatch POST may already have reached T3 (turn possibly running).
+    // The dispatch request may already have reached T3 (turn possibly running).
     readonly ambiguous = false,
   ) {}
+}
+
+// T3's v2 orchestration protocol: the thread-detail GET needs the header, and
+// dispatch is Effect RPC over `/ws` (JSON text frames). Request frame:
+// {_tag:"Request", id, tag, payload, headers:[]}; reply:
+// {_tag:"Exit", requestId, exit:{_tag:"Success", value} | {_tag:"Failure", cause:[...]}}.
+// Other frames (the server's {_tag:"Pong"} heartbeat) are skipped.
+const ORCHESTRATION_PROTOCOL = "2";
+
+interface RpcSocket {
+  /** Resolve with the request's success value; `dispatch` marks a post-send failure ambiguous. */
+  call(tag: string, payload: unknown, dispatch: boolean): Promise<unknown>;
+  close(): void;
+}
+
+async function openRpcSocket(origin: string, ticket: string, signal: AbortSignal): Promise<RpcSocket> {
+  if (signal.aborted) throw new ReplyFailure("t3_timeout");
+  const url = new URL("/ws", origin);
+  url.protocol = "ws:";
+  url.searchParams.set("orchestrationProtocol", ORCHESTRATION_PROTOCOL);
+  url.searchParams.set("wsTicket", ticket);
+  const ws = new WebSocket(url);
+  ws.binaryType = "arraybuffer";
+  const pending = new Map<string, { resolve(exit: unknown): void; reject(f: ReplyFailure): void }>();
+  let rejectOpen: (f: ReplyFailure) => void = () => {};
+  // Abort settles everything at once rather than waiting on a close handshake.
+  const failAll = () => {
+    const code = signal.aborted ? "t3_timeout" : "t3_unreachable";
+    rejectOpen(new ReplyFailure(code, !signal.aborted)); // no-op once open
+    for (const waiter of pending.values()) waiter.reject(new ReplyFailure(code));
+    pending.clear();
+  };
+  const onAbort = () => {
+    failAll();
+    ws.close();
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  ws.addEventListener("close", () => {
+    signal.removeEventListener("abort", onAbort);
+    failAll();
+  });
+  ws.addEventListener("message", (event) => {
+    let frames: unknown;
+    try {
+      const raw = typeof event.data === "string" ? event.data : Buffer.from(event.data).toString("utf-8");
+      frames = JSON.parse(raw);
+    } catch {
+      return; // unattributable; a dispatch waiting on it ends ambiguous at close/timeout
+    }
+    for (const frame of Array.isArray(frames) ? frames : [frames]) {
+      const { _tag, requestId, exit } = (frame ?? {}) as { _tag?: unknown; requestId?: unknown; exit?: unknown };
+      if (_tag === "Defect") ws.close();
+      const waiter = _tag === "Exit" && typeof requestId === "string" ? pending.get(requestId) : undefined;
+      if (waiter) {
+        pending.delete(requestId as string);
+        waiter.resolve(exit);
+      }
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    rejectOpen = reject;
+    ws.addEventListener("open", () => resolve(), { once: true });
+  });
+
+  let nextId = 1;
+  return {
+    close: () => ws.close(),
+    call: async (tag, payload, dispatch) => {
+      const id = String(nextId++);
+      // A socket that is not OPEN drops the frame silently: it never left.
+      if (ws.readyState !== WebSocket.OPEN || signal.aborted) {
+        throw new ReplyFailure(signal.aborted ? "t3_timeout" : "t3_unreachable");
+      }
+      const exit = await new Promise<unknown>((resolve, reject) => {
+        pending.set(id, { resolve, reject: (f) => reject(new ReplyFailure(f.code, false, dispatch)) });
+        ws.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
+      });
+      const { _tag, value, cause } = (exit ?? {}) as { _tag?: unknown; value?: unknown; cause?: unknown };
+      if (_tag === "Success") return value;
+      const causes = Array.isArray(cause) ? (cause as { _tag?: unknown; error?: { _tag?: unknown } }[]) : [];
+      if (causes.some((c) => c?.error?._tag === "EnvironmentAuthorizationError")) {
+        invalidateT3BearerCache();
+        throw new ReplyFailure("auth_expired");
+      }
+      // A typed Fail is the server refusing the request. A defect or interrupt
+      // (or an exit we can't read) after the dispatch frame left can't be
+      // proven to have stopped the turn, so it stays ambiguous.
+      const refused = _tag === "Failure" && causes.length > 0 && causes.every((c) => c?._tag === "Fail");
+      throw new ReplyFailure("dispatch_rejected", false, dispatch && !refused);
+    },
+  };
 }
 
 function authFailure(response: Response): void {
@@ -214,7 +305,6 @@ async function sendAttempt(
   attachments: readonly T3ReplyAttachment[],
   commandId: string,
   messageId: string,
-  createdAt: string,
   signal: AbortSignal,
 ): Promise<{ ok: true; sequence: number }> {
   // Deliberately unauthenticated: a stale/malicious runtime descriptor never
@@ -236,79 +326,74 @@ async function sendAttempt(
   }
 
   const detail = await request(
-    `${origin}/api/orchestration/threads/${encodeURIComponent(threadId)}?turnLimit=1`,
-    { method: "GET", headers: { Authorization: `Bearer ${token}` } },
+    `${origin}/api/orchestration/threads/${encodeURIComponent(threadId)}`,
+    {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}`, "x-t3-orchestration-protocol": ORCHESTRATION_PROTOCOL },
+    },
     signal,
   );
   authFailure(detail);
   if (detail.status === 404) throw new ReplyFailure("thread_missing");
   if (!detail.ok) throw new ReplyFailure("t3_unreachable", detail.status >= 500);
   const detailBody = await responseJson(detail, signal, "thread_missing");
-  const thread =
-    detailBody && typeof detailBody === "object" && !Array.isArray(detailBody)
-      ? (detailBody as { thread?: unknown }).thread
-      : null;
+  const thread = (detailBody as { projection?: { thread?: unknown } } | null)?.projection?.thread;
   if (!thread || typeof thread !== "object" || Array.isArray(thread)) {
     throw new ReplyFailure("thread_missing");
   }
-  const { runtimeMode, interactionMode } = thread as {
-    runtimeMode?: unknown;
-    interactionMode?: unknown;
-  };
-  if (typeof runtimeMode !== "string" || typeof interactionMode !== "string") {
-    throw new ReplyFailure("thread_missing");
-  }
 
-  const command = {
-    type: "thread.turn.start",
-    commandId,
-    threadId,
-    message: { messageId, role: "user", text, attachments },
-    runtimeMode,
-    interactionMode,
-    createdAt,
-  };
-  // From here the turn may actually start. A network/timeout failure sending
-  // or reading the dispatch is AMBIGUOUS (T3 may have accepted it); only a
-  // received rejection (non-2xx) definitively means the turn did not run.
-  let dispatch: Response;
+  const mint = await request(
+    `${origin}/api/auth/websocket-ticket/rpc`,
+    { method: "POST", headers: { Authorization: `Bearer ${token}` } },
+    signal,
+  );
+  authFailure(mint);
+  if (!mint.ok) throw new ReplyFailure("t3_unreachable", mint.status >= 500);
+  const ticket = ((await responseJson(mint, signal, "t3_unreachable")) as { ticket?: unknown } | null)?.ticket;
+  if (typeof ticket !== "string" || !ticket) throw new ReplyFailure("t3_unreachable");
+
+  const socket = await openRpcSocket(origin, ticket, signal);
   try {
-    dispatch = await fetch(`${origin}/api/orchestration/dispatch`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
+    // Images are stored first (as T3's own client does); dispatch takes the ids.
+    let stored: unknown = [];
+    if (attachments.length > 0) {
+      const persisted = await socket.call(
+        "assets.persistChatAttachments",
+        { threadId, messageId, attachments },
+        false,
+      );
+      stored = (persisted as { attachments?: unknown } | null)?.attachments;
+      if (!Array.isArray(stored) || stored.length !== attachments.length) {
+        throw new ReplyFailure("dispatch_rejected");
+      }
+    }
+    // From the moment this frame is sent the turn may start: a timeout, close
+    // or unreadable exit is AMBIGUOUS; only a received Fail exit means it did not.
+    const result = await socket.call(
+      "orchestration.dispatchCommand",
+      {
+        type: "message.dispatch",
+        commandId,
+        threadId,
+        messageId,
+        text,
+        attachments: stored,
+        createdBy: "user",
+        creationSource: "mobile",
+        deliveryIntent: "auto",
+        dispatchMode: { type: "start_immediately" },
       },
-      body: JSON.stringify(command),
-      redirect: "error",
-      signal,
-    });
-  } catch {
-    throw new ReplyFailure(
-      signal.aborted ? "t3_timeout" : "t3_unreachable",
-      false,
-      true, // ambiguous — POST may have landed
+      true,
     );
+    const sequence = (result as { sequence?: unknown } | null)?.sequence;
+    if (typeof sequence !== "number" || !Number.isFinite(sequence)) {
+      // Success exit without a sequence: possibly accepted, never retried.
+      throw new ReplyFailure("dispatch_rejected", false, true);
+    }
+    return { ok: true, sequence };
+  } finally {
+    socket.close();
   }
-  authFailure(dispatch);
-  if (!dispatch.ok) throw new ReplyFailure("dispatch_rejected"); // received rejection: not run
-  let dispatchBody: unknown;
-  try {
-    dispatchBody = await dispatch.json();
-  } catch {
-    // 2xx with an unreadable body: the server likely accepted it → ambiguous.
-    throw new ReplyFailure(signal.aborted ? "t3_timeout" : "dispatch_rejected", false, true);
-  }
-  const sequence =
-    dispatchBody && typeof dispatchBody === "object" && !Array.isArray(dispatchBody)
-      ? (dispatchBody as { sequence?: unknown }).sequence
-      : null;
-  if (typeof sequence !== "number" || !Number.isFinite(sequence)) {
-    // 2xx but no sequence: unexpected shape from a server that answered OK —
-    // treat as possibly-accepted rather than risk an unbilled double-send.
-    throw new ReplyFailure("dispatch_rejected", false, true);
-  }
-  return { ok: true, sequence };
 }
 
 /** Send one user turn into the T3 thread. Never throws or exposes response text. */
@@ -336,7 +421,7 @@ export async function sendT3Reply(
       log("t3-reply", "T3 reply bearer expires in under 3 days; re-run provisioning");
     }
 
-    // All of these fail BEFORE any dispatch POST — never ambiguous.
+    // All of these fail BEFORE any dispatch request — never ambiguous.
     const threadId = t3ThreadIdForSession(claudeSessionId);
     if (!threadId) return { ok: false, code: "thread_missing", ambiguous: false };
     const origin = readT3Origin();
@@ -345,7 +430,6 @@ export async function sendT3Reply(
 
     const commandId = `turn-start-${randomUUID()}`;
     const messageId = `message-${randomUUID()}`;
-    const createdAt = new Date().toISOString();
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         return await sendAttempt(
@@ -356,7 +440,6 @@ export async function sendT3Reply(
           attachments,
           commandId,
           messageId,
-          createdAt,
           controller.signal,
         );
       } catch (failure) {
