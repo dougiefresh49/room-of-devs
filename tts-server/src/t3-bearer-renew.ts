@@ -221,6 +221,8 @@ export function stopT3BearerRenewal(): void {
 
 /** At boot (after a minute) and every 6 hours. */
 export function startT3BearerRenewal(): void {
+  // A scratch instance (config.ts) must never mint against the live ~/.t3.
+  if (process.env.TTS_DIR_OVERRIDE) return;
   setTimeout(() => void checkT3BearerRenewal(), FIRST_CHECK_MS).unref?.();
   setInterval(() => void checkT3BearerRenewal(), CHECK_MS).unref?.();
 }

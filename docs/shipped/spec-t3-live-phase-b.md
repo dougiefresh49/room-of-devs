@@ -240,11 +240,12 @@ only `orchestration:read`+`operate`, ~30-day expiry. The daemon re-runs
 `scripts/t3-provision-bearer.sh` once it is under 7 days from expiry
 (`t3-bearer-renew.ts`, #183); rotating sooner by hand needs a yes (AGENTS.md
 "Standing sign-offs"). To REVOKE it entirely:
-delete the bearer file first, so the daemon has nothing left to renew. Then
+stop the daemon (`~/.cursor/tts/scripts/tts-server.sh stop`, which also ends a
+renewal in flight) and delete the bearer file, so nothing is left to renew. Then
 find its sessions (client "Room of Devs daemon"; the id changes on every renewal;
 `<T3.app>` is the bundle running the T3 server) with
 `ELECTRON_RUN_AS_NODE=1 "<T3.app>/Contents/MacOS/<bin>" \
 "<T3.app>/Contents/Resources/app.asar/apps/server/dist/bin.mjs" \
 auth session list --base-dir "$HOME/.t3"` and revoke every one listed with that
 client (`auth session revoke <id> --base-dir "$HOME/.t3"`): the previous bearer
-stays valid for up to 7 days after a renewal.
+stays valid for up to 7 days after a renewal. Start the daemon again after.
