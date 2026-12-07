@@ -185,9 +185,10 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
     const token = convo.beginLiveTransition(sessionId, "ending");
     if (token === null) return;
     // Stop phone audio first, clear live state (slides to chat), then tell the
-    // daemon — order per §B2.
+    // daemon — order per §B2. No phone_done here: it would release the grant
+    // window before set_live off lands, letting one more clip bill (#147).
     convo.clearAutoLive(sessionId);
-    audioController.stop();
+    audioController.stop({ reportDone: false });
     convo.endLive(sessionId);
     try {
       const r = await requestWithTimeout({ type: "set_live", sessionId, on: false } as Command);

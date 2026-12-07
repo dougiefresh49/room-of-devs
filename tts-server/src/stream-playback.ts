@@ -269,7 +269,7 @@ export function playStreamBuffer(
       let replaySaved = false;
       let drainDeadline: number | null = null;
       // Set before we kill the player ourselves, so a close after EOF still
-      // reports the stop instead of success (no victory line).
+      // reports the stop instead of a clean finish.
       let forcedCode: number | null = null;
       // Holder object: the resolver is assigned inside the close callback, which
       // TS flow analysis can't see — a plain let narrows to never at the call.
@@ -332,7 +332,7 @@ export function playStreamBuffer(
         // releases the lock right after resolve, in the correct order (old state
         // published first). A detached drain keeps filling replayChunks and
         // saves on completion/cap. Exit code 130 = stopped, never "success"
-        // (SIGTERM yields code null; ?? 0 would fire the victory line).
+        // (SIGTERM yields code null; ?? 0 would read as a clean finish).
         drainDeadline = Date.now() + DRAIN_CAP_MS;
         pendingDrain = new Promise<void>((r) => {
           drain.done = r;
