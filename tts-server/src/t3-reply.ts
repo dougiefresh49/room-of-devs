@@ -145,9 +145,17 @@ export function validateT3Origin(raw: unknown): string | null {
   }
 }
 
-function readT3Origin(): string | null {
+export function readT3Origin(): string | null {
   try {
-    const runtime = JSON.parse(readFileSync(T3_RUNTIME_PATH, "utf-8")) as { origin?: unknown };
+    const runtime = JSON.parse(readFileSync(T3_RUNTIME_PATH, "utf-8")) as {
+      origin?: unknown;
+      pid?: unknown;
+    };
+    // A descriptor left behind by a crashed T3 names a port anyone may now
+    // hold, so only trust it while its own process is alive (#72).
+    if (typeof runtime.pid !== "number" || !Number.isSafeInteger(runtime.pid) || runtime.pid <= 1)
+      return null;
+    process.kill(runtime.pid, 0);
     return validateT3Origin(runtime.origin);
   } catch {
     return null;

@@ -25,6 +25,7 @@ import {
 } from "./services/commands.js";
 import { pickerPayload } from "./session-catalog.js";
 import { log } from "./logger.js";
+import { t3BrowserAuth } from "./t3-browser-auth.js";
 import { transcriptThread } from "./services/transcript.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -124,6 +125,17 @@ function extractToken(req: IncomingMessage, url: URL): string | null {
   if (q) return q;
   const cookies = parseCookies(req.headers.cookie);
   return cookies[COOKIE_NAME] ?? null;
+}
+
+/** True when the request has no Origin header or its host matches Host. */
+function sameOriginOrNone(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (origin === undefined) return true;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
 }
 
 function setAuthCookie(res: ServerResponse, t: string): void {
@@ -491,15 +503,33 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   const url = new URL(req.url ?? "/", `http://${host}`);
   const method = req.method ?? "GET";
 
+  // Static token first (panel, Android app); otherwise a T3 Code browser
+  // session cookie that T3 itself vouches for (#72).
   const reqToken = extractToken(req, url);
-  if (!reqToken || !tokensEqual(reqToken, token)) {
-    unauthorized(res);
-    return;
-  }
-
-  // Seed cookie from a successful ?t= page load (and any authenticated hit).
-  if (url.searchParams.has("t")) {
-    setAuthCookie(res, token);
+  let rateKey: string;
+  let t3ReadOnly = false;
+  if (reqToken && tokensEqual(reqToken, token)) {
+    rateKey = reqToken;
+    // Seed cookie from a successful ?t= page load (and any authenticated hit).
+    if (url.searchParams.has("t")) {
+      setAuthCookie(res, token);
+    }
+  } else {
+    const t3 = await t3BrowserAuth(req.headers.cookie);
+    // The client may have gone away (an SSE reconnect) while T3 answered.
+    if (req.destroyed || res.destroyed || res.writableEnded) return;
+    if (!t3) {
+      unauthorized(res);
+      return;
+    }
+    // T3's cookie reaches every port on this host, so a write must come from
+    // our own origin. (Static-token path: tailscale serve may rewrite Host, #187.)
+    if (method !== "GET" && method !== "HEAD" && !sameOriginOrNone(req)) {
+      sendJson(res, 403, { ok: false, error: "cross-origin" });
+      return;
+    }
+    rateKey = t3.key;
+    t3ReadOnly = !t3.canOperate;
   }
 
   const path = url.pathname;
@@ -721,7 +751,11 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   }
 
   if (method === "POST" && path === "/action") {
-    if (actionRateLimited(reqToken)) {
+    if (t3ReadOnly) {
+      sendJson(res, 403, { ok: false, error: "read-only T3 session" });
+      return;
+    }
+    if (actionRateLimited(rateKey)) {
       res.setHeader("Retry-After", String(Math.ceil(ACTION_WINDOW_MS / 1000)));
       sendJson(res, 429, { ok: false, error: "rate limited" });
       return;
