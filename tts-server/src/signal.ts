@@ -1,11 +1,11 @@
 import { basename } from "path";
 import { readFileSync, unlinkSync } from "fs";
-import { loadEnv, lookupSessionName, loadMutedSessions } from "./config.js";
+import { loadEnv, lookupSessionName, loadMutedSessions, isNestedSession } from "./config.js";
 import { resolveVoiceId } from "./elevenlabs.js";
 import { handleDynamicResponse, handleAskUser, getCharacter } from "./dynamic-response.js";
 import { replayLast } from "./audio.js";
 import { stopCurrent } from "./player-process.js";
-import { purgeSessionQueue, setSessionState } from "./state.js";
+import { purgeSessionQueue, removeSessionState, setSessionState } from "./state.js";
 import { consumePendingPhoneAck, writePhoneAck } from "./live-mode.js";
 import { getPhrasesForVoice } from "./phrases.js";
 import { log } from "./logger.js";
@@ -40,6 +40,18 @@ const textArg = resolveTextArg(process.argv);
 // Muted sessions stay silent — checked BEFORE any Gemini/ElevenLabs call.
 if (sessionId && loadMutedSessions().includes(sessionId)) {
   log("signal", `Session ${sessionId} muted — skipping ${action}`);
+  process.exit(0);
+}
+
+// A child CLI run from inside another session, or a T3 subagent thread, is
+// that session's work: no card, no ack, no question read (#167).
+const hookAction = action === "prompt-submitted" || action === "ask-user";
+if (sessionId && hookAction && isNestedSession(sessionId)) {
+  log(
+    "signal",
+    `Session ${sessionId.slice(0, 12)} is nested in another session, skipping ${action}`,
+  );
+  removeSessionState(sessionId);
   process.exit(0);
 }
 

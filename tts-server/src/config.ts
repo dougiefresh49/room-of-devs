@@ -2,6 +2,8 @@ import { readFileSync, existsSync, readdirSync, statSync, writeFileSync, renameS
 import { join, dirname } from "path";
 import { homedir } from "os";
 import { fileURLToPath } from "url";
+import { spawnSync } from "child_process";
+import { isT3SubagentSession } from "./t3-thread-state.js";
 import * as v from "valibot";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -363,11 +365,17 @@ export function loadNicknames(): Record<string, string> {
 
 export interface SessionInfo {
   sessionId: string;
+  /** The Claude process, from the registry file (its filename when the field is missing). */
+  pid: number;
   name: string;
+  /** "derived" when Claude made the name up from the cwd folder (`<folder>-<hex>`); never a card title. */
+  nameSource: string;
   cwd: string;
   status: string;
   /** Harness entrypoint from the registry file: "cli" for terminals; "sdk-*" or "t3-code" for app-embedded (T3 Code) sessions. */
   entrypoint: string;
+  /** The process start time Claude recorded (`ps lstart` in UTC), "" on older registries. */
+  procStart: string;
 }
 
 /** App-embedded (T3 Code) session: older harnesses report "sdk-*", newer ones "t3-code". */
@@ -388,10 +396,13 @@ export function getActiveSessions(): SessionInfo[] {
         if (data.sessionId) {
           sessions.push({
             sessionId: data.sessionId,
+            pid: Number(data.pid) || parseInt(f, 10) || 0,
             name: data.name || data.sessionId.slice(0, 12),
+            nameSource: data.nameSource || "",
             cwd: data.cwd || "",
             status: data.status || "",
             entrypoint: data.entrypoint || "",
+            procStart: typeof data.procStart === "string" ? data.procStart : "",
           });
         }
       } catch {
@@ -402,6 +413,60 @@ export function getActiveSessions(): SessionInfo[] {
   } catch {
     return [];
   }
+}
+
+/**
+ * True when the session is part of another session's work rather than a
+ * session the owner works with, so it gets no card and no speech (#167):
+ * - a Claude process started from inside another live session (a `claude -p`
+ *   run from a thread's Bash tool, a script it launched). It inherits the
+ *   parent's CLAUDE_CODE_ENTRYPOINT, so the registry can't tell it from a T3
+ *   thread, but some ancestor process is another registered session. T3
+ *   threads are children of the T3 app and tmux team sessions of the tmux
+ *   server, so neither matches;
+ * - a T3 thread that another thread started as its subagent.
+ * Unknown (no registry entry, ps or sqlite failed) is false.
+ */
+export function isNestedSession(sessionId: string): boolean {
+  return hasSessionAncestor(sessionId) || isT3SubagentSession(sessionId);
+}
+
+function hasSessionAncestor(sessionId: string): boolean {
+  const sessions = getActiveSessions();
+  if (!sessions.some((s) => s.sessionId === sessionId) || sessions.length < 2) return false;
+  // lstart in UTC is the format Claude records as the registry's procStart.
+  const r = spawnSync("ps", ["-axo", "pid=,ppid=,lstart="], {
+    encoding: "utf-8",
+    timeout: 2000,
+    env: { ...process.env, TZ: "UTC" },
+  });
+  if (r.status !== 0 || !r.stdout) return false;
+  const procs = new Map<number, { ppid: number; started: string }>();
+  for (const line of r.stdout.split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (m) procs.set(Number(m[1]), { ppid: Number(m[2]), started: squash(m[3]!) });
+  }
+  // A registry file outlives a crashed session, and its pid can be reused by
+  // another process (the T3 app, a tmux server, a dev server): an entry
+  // counts, for this session or as its ancestor, only while its pid is the
+  // process the file recorded. No procStart (an older Claude) can't prove
+  // that, so it doesn't count.
+  const live = sessions.filter(
+    (s) => s.procStart && procs.get(s.pid)?.started === squash(s.procStart),
+  );
+  const self = live.find((s) => s.sessionId === sessionId);
+  if (!self) return false;
+  const others = new Set(live.filter((s) => s !== self).map((s) => s.pid));
+  let pid = procs.get(self.pid)?.ppid;
+  for (let depth = 0; pid && pid > 1 && depth < 64; depth++) {
+    if (others.has(pid)) return true;
+    pid = procs.get(pid)?.ppid;
+  }
+  return false;
+}
+
+function squash(s: string): string {
+  return s.trim().replace(/\s+/g, " ");
 }
 
 export function lookupSessionName(sessionId: string): string | null {

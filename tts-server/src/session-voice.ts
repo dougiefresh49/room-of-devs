@@ -100,6 +100,8 @@ export interface SessionProject {
   project: string | null;
   /** T3 Code thread title for SDK cards, else null. */
   threadTitle: string | null;
+  /** A T3 subagent thread: part of its parent's work, no card of its own (#167). */
+  subagent: boolean;
 }
 
 /** Last project seen per session, so a card keeps its project (and voice)
@@ -131,7 +133,11 @@ export function projectsForSessions(
     } else {
       project = lastKnownProject.get(sessionId) ?? null;
     }
-    out.set(sessionId, { project, threadTitle: label?.title ?? null });
+    out.set(sessionId, {
+      project,
+      threadTitle: label?.title ?? null,
+      subagent: label?.subagent === true,
+    });
   }
   return out;
 }
