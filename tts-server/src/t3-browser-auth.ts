@@ -111,6 +111,8 @@ async function askT3(origin: string, cookie: string, hash: string): Promise<Chec
     typeof session.sessionId === "string" && session.sessionId ? session.sessionId : hash;
   const expiresAt =
     typeof session.expiresAt === "string" ? Date.parse(session.expiresAt) : Number.NaN;
+  // T3 may have answered just before expiry; never hand out a pass past it.
+  if (Number.isFinite(expiresAt) && expiresAt <= Date.now()) return FAIL;
   return {
     verdict: { key: `t3:${sessionId}`, canOperate: session.scopes.includes(OPERATE_SCOPE) },
     ...(Number.isFinite(expiresAt) ? { expiresAt } : {}),
