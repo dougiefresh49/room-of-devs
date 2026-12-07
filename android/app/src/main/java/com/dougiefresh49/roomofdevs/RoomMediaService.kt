@@ -47,6 +47,8 @@ class RoomMediaService : MediaLibraryService() {
     private val clipRates = java.util.concurrent.ConcurrentHashMap<String, Double>()
     private var slower = false
     private var selectedLive = false
+    /** Media ID of the item that paused at its own end; counts as ended, so a re-tap replays it. */
+    private var pausedAtEnd: String? = null
     private val speedListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == ConnectionPrefs.SPEED_KEY) applySpeed()
     }
@@ -75,6 +77,9 @@ class RoomMediaService : MediaLibraryService() {
         ).setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true)
             .setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_LOCAL).build()
+        // The picked message is the only one that plays (#136). Queue items stay pickable and the
+        // track buttons still step through them, but nothing auto-advances into older replays.
+        player.pauseAtEndOfMediaItems = true
         // Exo errors can carry URLs in causes. Only a safe, useful message leaves this player.
         val publicPlayer = object : ForwardingSimpleBasePlayer(player) {
             private var originalError: PlaybackException? = null
@@ -101,12 +106,19 @@ class RoomMediaService : MediaLibraryService() {
             }).build()
         player.addListener(object : Player.Listener {
             override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+                pausedAtEnd = null
                 if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) ackFinished(old.mediaItem)
+            }
+            // Every item but the last pauses here instead of advancing; the last also reaches STATE_ENDED.
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                val atEnd = reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM
+                pausedAtEnd = if (atEnd) player.currentMediaItem?.mediaId else null
+                if (atEnd) ackFinished(player.currentMediaItem)
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) ackFinished(player.currentMediaItem)
             }
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = applySpeed()
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { pausedAtEnd = null; applySpeed() }
         })
         ConnectionPrefs.prefs(this).registerOnSharedPreferenceChangeListener(speedListener)
         configure()
@@ -223,7 +235,7 @@ class RoomMediaService : MediaLibraryService() {
         // one has left it), an ended clip, or a player error goes through tap() instead.
         val state = player.playbackState
         val loaded = selection?.takeIf {
-            it.agent.sessionId == agent.sessionId && agent.raisedCount == 0 &&
+            it.agent.sessionId == agent.sessionId && agent.raisedCount == 0 && !finished() &&
                 (state == Player.STATE_READY || state == Player.STATE_BUFFERING) &&
                 it.audio.isCompleted && !it.audio.isCancelled && it.audio.getCompletionExceptionOrNull() == null
         }
@@ -255,6 +267,9 @@ class RoomMediaService : MediaLibraryService() {
         ).build()).buildUpon().setMediaId("request:${request.id}")
             .setUri("room://request/${request.id}").setMimeType(MimeTypes.AUDIO_MPEG).build()
     }
+    /** Ended, or paused at its own end: a re-tap starts it over instead of resuming at the end. */
+    private fun finished() = player.playbackState == Player.STATE_ENDED ||
+        (pausedAtEnd != null && pausedAtEnd == player.currentMediaItem?.mediaId)
     private fun applySpeed() {
         val id = player.currentMediaItem?.mediaId
         val file = if (id?.startsWith("replay:") == true) id.removePrefix("replay:") else selectedFile
@@ -333,7 +348,7 @@ class RoomMediaService : MediaLibraryService() {
                 val at = installed.indexOfFirst { it.mediaId == item.mediaId }
                 // Resuming the loaded clip keeps its place; reinstalling reopens the source, so a
                 // clip that finished synthesizing comes back whole, with a duration to seek in.
-                val resumeAt = if (at >= 0 && at == player.currentMediaItemIndex && player.playbackState != Player.STATE_ENDED) player.currentPosition else 0
+                val resumeAt = if (at >= 0 && at == player.currentMediaItemIndex && !finished()) player.currentPosition else 0
                 return Futures.immediateFuture(
                     if (at >= 0) MediaSession.MediaItemsWithStartPosition(installed, at, resumeAt)
                     else MediaSession.MediaItemsWithStartPosition(listOf(item), 0, 0),
