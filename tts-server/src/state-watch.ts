@@ -309,7 +309,7 @@ export function buildSnapshot(): AgentView[] {
 
   try {
     const room = readRoomStates();
-    // One batch for the whole room (registry cwds + one T3 query), shared by
+    // One batch for the whole room (registry cwds + at most two T3 queries), shared by
     // each card's project and its voice. See session-voice.ts.
     const projects = projectsForSessions(
       room.map(({ sessionId, state }) => ({ sessionId, sdk: state.sdk === true })),

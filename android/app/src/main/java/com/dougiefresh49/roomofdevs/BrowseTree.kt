@@ -10,7 +10,7 @@ object BrowseTree {
     const val ROOM = "room"
     const val PROJECT_PREFIX = "project:"
     const val THREAD_PREFIX = "thread:"
-    /** Threads with no project and no character. */
+    /** Threads with no project. */
     const val OTHER = "Other"
 
     fun projectId(name: String) = PROJECT_PREFIX + name
@@ -18,8 +18,8 @@ object BrowseTree {
     fun projectName(mediaId: String): String? = mediaId.takeIf { it.startsWith(PROJECT_PREFIX) }?.removePrefix(PROJECT_PREFIX)
     fun sessionId(mediaId: String): String? = mediaId.takeIf { it.startsWith(THREAD_PREFIX) }?.removePrefix(THREAD_PREFIX)
 
-    /** Projects usually share one voice; the fallback keeps a project-less thread near its character. */
-    fun projectOf(agent: Agent): String = agent.project?.takeIf { it.isNotBlank() } ?: agent.character?.takeIf { it.isNotBlank() } ?: OTHER
+    /** A project-less thread groups under [OTHER], never under its persona: a persona is not a project (#168). */
+    fun projectOf(agent: Agent): String = agent.project?.takeIf { it.isNotBlank() } ?: OTHER
 
     /** Groups in [roomOrder] of their most recent thread; threads inside a group keep that order too. */
     fun projects(agents: List<Agent>): List<ProjectGroup> = roomOrder(agents).groupBy(::projectOf).map { (name, members) ->
