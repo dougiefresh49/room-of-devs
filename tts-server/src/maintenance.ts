@@ -126,8 +126,10 @@ function indexStateSessions(): Map<string, string> {
  *     gone. Files without a `-cc-` marker (manual/Cursor enqueues) are never
  *     orphan-checked, only aged by mtime — a fresh manual enqueue is safe.
  *     A settled T3 thread's item (t3_settled.json) is not an orphan either:
- *     it waits for the Settled tab, aged like any other (#166). Nor is the
- *     item of a thread T3 hasn't settled: the reaper brings its card back (#189).
+ *     it waits for the Settled tab, aged like any other (#166). Nothing
+ *     orphans while T3's store can't be read.
+ *   - A thread T3 hasn't settled is exempt from both: its update waits on
+ *     its card for as long as the thread stays open (#189).
  * A file mid-synthesis (isProcessing) is left alone either way. Sessions
  * that still have a state file get recomputed after their queue shrinks, so
  * the card leaves hand_raised; orphans have no state file to update.
@@ -138,12 +140,15 @@ export function ageOutQueue(): void {
     const stateSessions = indexStateSessions();
     // A settled T3 thread's update outlives its card: it waits for a tap on
     // the phone's Settled tab (#166), so it only ages, never orphans.
-    const waitingShorts = new Set(
+    const settledShorts = new Set(
       Object.keys(loadSettledSessions()).map((sid) => sid.slice(0, 12)),
     );
-    // A thread T3 hasn't settled keeps its card (#189); between a reap and the
-    // reaper's restore its update is waiting, not orphaned.
-    for (const sid of t3UnsettledSessions()?.keys() ?? []) waitingShorts.add(sid.slice(0, 12));
+    // A thread T3 hasn't settled keeps its update for as long as it stays
+    // open (#189): it waits on the card, never ages or orphans. Null means
+    // T3's store couldn't be read, so whose item is whose is unknown and
+    // nothing orphans this pass.
+    const unsettled = t3UnsettledSessions();
+    const unsettledShorts = new Set([...(unsettled?.keys() ?? [])].map((sid) => sid.slice(0, 12)));
     const now = Date.now();
     let agedCount = 0;
     let orphanCount = 0;
@@ -165,10 +170,11 @@ export function ageOutQueue(): void {
       let reason: "age" | "orphan" | null = null;
       let fullSid: string | undefined;
       if (shortSession) {
+        if (unsettledShorts.has(shortSession)) continue;
         fullSid = stateSessions.get(shortSession);
-        const waiting = !fullSid && waitingShorts.has(shortSession);
-        if (!fullSid && !waiting && now - mtime > ORPHAN_MIN_AGE_MS) reason = "orphan";
-        else if ((fullSid || waiting) && isAged) reason = "age";
+        const settled = !fullSid && settledShorts.has(shortSession);
+        if (!fullSid && !settled && unsettled && now - mtime > ORPHAN_MIN_AGE_MS) reason = "orphan";
+        else if ((fullSid || settled) && isAged) reason = "age";
       } else if (isAged) {
         reason = "age";
       }

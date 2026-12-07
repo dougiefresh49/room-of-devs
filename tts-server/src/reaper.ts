@@ -4,6 +4,7 @@ import {
   cleanupSession,
   isSdkCard,
   listStateSessionIds,
+  recomputeAfterPlayback,
   restoreSdkCard,
   sessionCard,
   sessionStateAgeMs,
@@ -35,6 +36,7 @@ export function reapRoomCards(misses: Map<string, number>): void {
   // T3's settled state, not idle time, decides an unsettled thread's card
   // (#189). Null when T3's store can't be read: the inactivity TTL governs.
   const t3Unsettled = t3UnsettledSessions();
+  const reapedSettled = new Set<string>();
   for (const sid of allSids) {
     const done = t3Done.get(sid);
     if (done) {
@@ -55,6 +57,7 @@ export function reapRoomCards(misses: Map<string, number>): void {
       log("server", `Reaping settled T3 card ${sid.slice(0, 12)}`);
       settledSince.delete(sid);
       cleanupSession(sid);
+      reapedSettled.add(sid);
       continue;
     }
     const age = sessionStateAgeMs(sid);
@@ -82,7 +85,7 @@ export function reapRoomCards(misses: Map<string, number>): void {
     log("server", `Reaping stale card ${sid.slice(0, 12)} (pid ${pid ?? "gone"})`);
     cleanupSession(sid);
   }
-  if (t3Unsettled) restoreUnsettledThreadCards(t3Unsettled);
+  if (t3Unsettled) restoreUnsettledThreadCards(t3Unsettled, reapedSettled);
   for (const sid of [...misses.keys()]) {
     if (!listStateSessionIds().includes(sid)) misses.delete(sid);
   }
@@ -94,13 +97,21 @@ export function reapRoomCards(misses: Map<string, number>): void {
 /**
  * Active lists every thread T3 hasn't settled (#189), so give a card back to
  * each one that has none: reaped by the old idle TTL, pruned at a boot, or
- * never raised. Its queued update, if any, raises the card again.
+ * never raised. Its queued update, if any, raises the card again. A card
+ * this pass reaped as settled waits a pass: T3 unsettled it between the two
+ * reads, and the settled record's restore (#102) brings it back whole.
  */
-function restoreUnsettledThreadCards(unsettled: Map<string, { title: string }>): void {
+function restoreUnsettledThreadCards(
+  unsettled: Map<string, { title: string }>,
+  reapedSettled: Set<string>,
+): void {
   const have = new Set(listStateSessionIds());
   for (const [sid, thread] of unsettled) {
-    if (have.has(sid)) continue;
+    if (have.has(sid) || reapedSettled.has(sid)) continue;
     restoreSdkCard(sid, thread.title || sid.slice(0, 12));
+    // A Stop hook can queue and raise the card between the restore's derive
+    // and its write; re-derive so that raised hand isn't written over.
+    recomputeAfterPlayback(sid);
     if (sessionCard(sid)) log("server", `T3 thread not settled: card for ${sid.slice(0, 12)}`);
   }
 }
