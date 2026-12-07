@@ -144,9 +144,16 @@ export function releaseLock(token: LockToken): void {
     if (heldToken) log("audio", "releaseLock: lock has a newer holder — left in place");
     return;
   }
-  heldToken = null;
   try {
     const stored = readFileSync(STREAM_LOCK, "utf-8").trim();
     if (stored === String(process.pid)) unlinkSync(STREAM_LOCK);
-  } catch {}
+  } catch (err: any) {
+    // Keep the token on a failed unlink so the holder's next release retries;
+    // otherwise our live PID would sit in the lock until a daemon restart.
+    if (err?.code !== "ENOENT") {
+      log("audio", `releaseLock failed (${err?.code ?? err}) — will retry on next release`);
+      return;
+    }
+  }
+  heldToken = null;
 }
