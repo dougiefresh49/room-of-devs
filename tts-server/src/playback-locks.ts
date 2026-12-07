@@ -1,5 +1,14 @@
-import { readFileSync, writeFileSync, unlinkSync, mkdirSync, linkSync, statSync } from "fs";
-import { STREAM_LOCK, PROCESSING_DIR } from "./config.js";
+import {
+  readFileSync,
+  writeFileSync,
+  unlinkSync,
+  mkdirSync,
+  linkSync,
+  openSync,
+  closeSync,
+  constants,
+} from "fs";
+import { STREAM_LOCK, PROCESSING_DIR, TTS_DIR } from "./config.js";
 import { log } from "./logger.js";
 import { join } from "path";
 
@@ -53,40 +62,32 @@ export function isProcessing(basename: string): boolean {
   return content !== null && holderAlive(content);
 }
 
+// One guard serializes every stale reclaim (stream lock and markers alike).
+// open(2) with O_EXLOCK takes a flock on it, which the kernel drops when the
+// holder closes it, exits or dies, so the guard can never be left abandoned and
+// is never removed or aged out (removing a flock file would let two contenders
+// lock different inodes). Node doesn't export O_EXLOCK; 0x20 is its macOS
+// <fcntl.h> value, and this daemon only runs on macOS.
+const O_EXLOCK = 0x20;
+const RECLAIM_GUARD = join(TTS_DIR, ".reclaim-guard");
+
 /**
  * Remove a stale lock/marker file so its contenders can race to re-create it
- * (createWithPid lets exactly one win). The removal itself must never hit a
- * fresh claim. A bare unlink, or a rename-then-verify, can: a contender acting
- * on an older read of the dead PID removes or moves the winner's new file
- * (#156). So removal happens only under a `.reclaim` guard, created the same
- * exclusive way, and the file is removed only if it still holds the content
- * judged stale. A fresh claim can't appear while the stale file sits at the
- * path, and every other remover needs the guard, so the check holds until
- * the unlink. Nothing ever moves or restores a file someone else owns.
+ * (createWithPid lets exactly one win). The removal must never hit a fresh
+ * claim. A bare unlink, or a rename-then-verify, can: a contender acting on
+ * an older read of the dead PID removes or moves the winner's new file (#156).
+ * So it happens only under the reclaim guard, and only while the file still
+ * holds the content judged stale. A fresh claim can't appear while the stale
+ * file sits at the path, and every other remover needs the guard, so the check
+ * holds until the unlink. The open blocks while another process holds the
+ * guard, which is only ever for the read, compare and unlink below.
  */
-function guardAgeMs(path: string): number {
-  try {
-    return Date.now() - statSync(path).mtimeMs;
-  } catch {
-    return 0;
-  }
-}
-
 function takeoverStale(path: string, seen: string): boolean {
-  const guard = `${path}.reclaim`;
+  let fd: number;
   try {
-    createWithPid(guard);
-  } catch {
-    // Another contender is mid-reclaim; the next poll retries. The guard is
-    // held only for the few sync calls below, so one whose holder died (or
-    // older than 10s, in case that PID was reused) is abandoned: clear it so
-    // it can't block every later reclaim.
-    const holder = readHolder(guard);
-    if (holder !== null && (!holderAlive(holder) || guardAgeMs(guard) > 10_000)) {
-      try {
-        unlinkSync(guard);
-      } catch {}
-    }
+    fd = openSync(RECLAIM_GUARD, constants.O_RDWR | constants.O_CREAT | O_EXLOCK);
+  } catch (err: any) {
+    log("audio", `takeoverStale: reclaim guard unavailable (${err?.code ?? err})`);
     return false;
   }
   try {
@@ -98,9 +99,7 @@ function takeoverStale(path: string, seen: string): boolean {
   } catch {
     return false;
   } finally {
-    try {
-      unlinkSync(guard);
-    } catch {}
+    closeSync(fd);
   }
 }
 
