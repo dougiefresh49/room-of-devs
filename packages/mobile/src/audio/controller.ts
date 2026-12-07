@@ -438,8 +438,11 @@ export class AudioController {
     }
   }
 
-  /** × / close: stop phone playback, clear the strip. */
+  /** × / close: stop phone playback, clear the strip. A Stop on a clip the
+   *  room routed here counts as done, so the daemon's grant wait releases the
+   *  queue now instead of holding it for the rest of the window (#147). */
   stop(): void {
+    this.reportPhoneDone();
     this.cancelCatchUp();
     this.clear();
   }
@@ -1031,20 +1034,7 @@ export class AudioController {
       this.markListDirty();
     }
     if (this.entry?.file) prefs.markListened(this.entry.file);
-    // Tell the daemon a phone-routed clip finished so the frame gets its
-    // endedAt now instead of aging out on the 5-minute staleness belt (the
-    // "on phone" chip lingered for minutes after playback — owner report
-    // 2026-07-23). Best-effort: on failure the belt still expires it.
-    const np = this.lastFrame?.nowPlaying;
-    if (
-      this.entry?.file &&
-      np &&
-      !np.endedAt &&
-      np.output === "phone" &&
-      np.replayFile === this.entry.file
-    ) {
-      void postAction({ type: "phone_done", file: this.entry.file });
-    }
+    this.reportPhoneDone();
     if (this.catchUpMode && this.catchUpQueue.length) {
       const next = this.catchUpQueue.shift();
       if (next) {
@@ -1108,6 +1098,22 @@ export class AudioController {
     const summary = text.length > 90 ? `${text.slice(0, 89).trimEnd()}…` : text;
     const title = summary || artist;
     return { title: this.liveMode ? `Live · ${title}` : title, artist, character };
+  }
+
+  /**
+   * Tell the daemon the phone-routed clip is done (ended or Stopped) so the
+   * frame gets its endedAt now instead of aging out on the 5-minute staleness
+   * belt (the "on phone" chip lingered for minutes after playback, owner
+   * report 2026-07-23), and the grant wait releases the queue. Posts only while
+   * the room's open phone frame is this clip; any other clip never posts.
+   * Best-effort: on failure the belt still expires it.
+   */
+  private reportPhoneDone(): void {
+    const file = this.entry?.file;
+    const np = this.lastFrame?.nowPlaying;
+    if (file && np && !np.endedAt && np.output === "phone" && np.replayFile === file) {
+      void postAction({ type: "phone_done", file });
+    }
   }
 
   private clear(): void {
