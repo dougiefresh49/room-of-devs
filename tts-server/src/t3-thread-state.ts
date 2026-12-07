@@ -299,11 +299,11 @@ export interface T3ThreadProject {
 const projectCache: { current: BatchCache<T3ThreadProject> | null } = { current: null };
 
 /**
- * The T3 project of each given Claude sessionId's thread, including settled
- * and archived threads (not deleted ones): a card keeps its project after its
- * thread settles, its worktree is removed and the daemon restarts (#168).
- * The most recently updated thread wins when a session has several. Sessions
- * with no T3 thread row are omitted.
+ * The T3 project of each given Claude sessionId's thread, whatever the
+ * thread's state (settled, archived, even deleted: the project row outlives
+ * it): a card keeps its project after its thread settles, its worktree is
+ * removed and the daemon restarts (#168). The most recently updated thread
+ * wins when a session has several. Sessions with no T3 thread row are omitted.
  */
 export function t3ThreadProjects(sessionIds: string[]): Map<string, T3ThreadProject> {
   return cachedBatch(projectCache, sessionIds, (ids) =>
@@ -314,7 +314,6 @@ FROM s
 JOIN t ON t.thread_id = s.thread_id
 JOIN projection_projects p ON p.project_id = t.project_id
 WHERE s.sid IN (${ids.map(sqlStr).join(",")})
-  AND t.deleted_at IS NULL
 GROUP BY 1;`,
       (row) => !!row.project || !!row.root,
     ),
