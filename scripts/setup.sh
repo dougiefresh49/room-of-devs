@@ -436,14 +436,27 @@ log "  2. Generate phrases: cd $TTS_DIR/tts-server && pnpm run generate-phrases"
 log "  3. Set voices / playback mode in the Room panel (Room.app)"
 log ""
 
-if [ "$AUTOSTART" = true ]; then
-    log "Installing autostart LaunchAgent for TTS server..."
+# ── LaunchAgent: launchd owns the daemon (#129) ────────────────────
+# A daemon started from an agent's shell died when the agent's session
+# ended. Under launchd it survives that, starts at login, and KeepAlive
+# restarts it after a crash (tts-server.sh run caps the restarts). This only
+# writes the plist; tts-server.sh start/restart loads it, so setup never
+# starts a second daemon beside one it didn't launch.
+if [ "$(uname -s)" = "Darwin" ]; then
     PLIST="$HOME/Library/LaunchAgents/com.local.cursor-read-aloud-tts.plist"
     mkdir -p "$HOME/Library/LaunchAgents"
-    if launchctl list 2>/dev/null | grep -q "com.local.cursor-read-aloud-tts"; then
-        launchctl unload -w "$PLIST" 2>/dev/null || true
-    fi
-    cat > "$PLIST" <<PLIST
+    # launchd's PATH is /usr/bin:/bin:/usr/sbin:/sbin. The daemon needs node
+    # (tsx's shebang) plus ffplay, tmux and gh, so record where they live now.
+    AGENT_PATH=""
+    for tool in node pnpm ffplay tmux gh; do
+        tool_path="$(command -v "$tool" 2>/dev/null || true)"
+        [ -n "$tool_path" ] || continue
+        AGENT_PATH="$AGENT_PATH:$(dirname "$tool_path")"
+    done
+    AGENT_PATH="$(printf '%s' "${AGENT_PATH#:}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+        | tr ':' '\n' | awk 'NF && !seen[$0]++' | paste -sd: -)"
+    PLIST_TMP="$(mktemp)"
+    cat > "$PLIST_TMP" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -452,17 +465,50 @@ if [ "$AUTOSTART" = true ]; then
     <string>com.local.cursor-read-aloud-tts</string>
     <key>ProgramArguments</key>
     <array>
+        <string>/bin/bash</string>
         <string>$TTS_DIR/scripts/tts-server.sh</string>
-        <string>start</string>
+        <string>run</string>
     </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>$AGENT_PATH</string>
+        <key>TTS_DIR</key>
+        <string>$TTS_DIR</string>
+    </dict>
+    <key>WorkingDirectory</key>
+    <string>$HOME</string>
     <key>RunAtLoad</key>
     <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardOutPath</key>
+    <string>$TTS_DIR/logs/launchd.log</string>
+    <key>StandardErrorPath</key>
+    <string>$TTS_DIR/logs/launchd.log</string>
 </dict>
 </plist>
 PLIST
-    launchctl load -w "$PLIST"
-    log "LaunchAgent installed: $PLIST"
+    if cmp -s "$PLIST_TMP" "$PLIST"; then
+        rm -f "$PLIST_TMP"
+        log "LaunchAgent unchanged: $PLIST"
+    else
+        mv -f "$PLIST_TMP" "$PLIST"
+        log "LaunchAgent written: $PLIST (PATH=$AGENT_PATH)"
+        if launchctl print "gui/$(id -u)/com.local.cursor-read-aloud-tts" >/dev/null 2>&1; then
+            log "  The loaded job still runs the old definition: run $TTS_DIR/scripts/tts-server.sh restart"
+        fi
+    fi
+fi
 
+if [ "$AUTOSTART" = true ]; then
     if [ -d "$ROOM_DST" ]; then
         if [ "$(uname -s)" != "Darwin" ] || ! command -v osascript >/dev/null 2>&1; then
             log "Skipping login item (osascript/macOS only)"

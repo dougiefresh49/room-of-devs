@@ -19,6 +19,11 @@ repo root that `setup.sh` recorded in `~/.cursor/tts/repo_root`.
 
 - Nobody restarts the daemon, runs `setup.sh`, or writes into
   `~/.cursor/tts/` from a worktree.
+- launchd owns the daemon process (the LaunchAgent `setup.sh` writes,
+  #129). `tts-server.sh start`/`restart` sync the source, then hand the
+  launch to launchd, so a deploy survives the agent's session ending.
+  Never start `tsx src/index.ts` by hand: a daemon in an agent's process
+  tree dies with that session.
 - A lead deploys after its PR merges, as part of what its issue owes.
   Deploys run one at a time, since they all write the one install, and
   the fast-forward below is part of the deploy. In order:

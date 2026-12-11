@@ -2,7 +2,14 @@
 #
 # tts-server.sh — Start/stop/status for the Node.js TTS server daemon.
 #
-# Usage: tts-server.sh {start|stop|status|restart}
+# Usage: tts-server.sh {start|stop|status|restart|run}
+#
+# When setup.sh has installed the LaunchAgent (macOS), launchd owns the
+# daemon process (#129): start/restart sync the source here, then hand the
+# launch to launchd, so a daemon started from an agent's shell no longer dies
+# when that agent's session ends. `run` is the LaunchAgent's entry point and
+# execs the daemon in the foreground. Without the plist, start falls back to
+# a nohup'd child of the calling shell.
 #
 set -euo pipefail
 
@@ -27,12 +34,33 @@ if [ -z "$REPO_ROOT" ] || [ ! -d "$REPO_ROOT" ]; then
 fi
 REPO_SERVER_DIR="$REPO_ROOT/tts-server"
 
+LABEL="com.local.cursor-read-aloud-tts"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+SERVICE="gui/$(id -u)/$LABEL"
+# Unplanned starts by launchd (crashes), one epoch second per line; start and
+# restart clear it. Too many in a window and `run` stays down instead of
+# re-billing a queue item that crashes the daemon mid-synthesis.
+STARTS_FILE="$TTS_DIR/.tts-server.starts"
+CRASH_WINDOW_SECS=600
+CRASH_MAX_STARTS=5
+
 mkdir -p "$(dirname "$LOG_FILE")"
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] tts-server: $*" >> "$TTS_DIR/logs/hook.log" 2>/dev/null || true; }
 
 is_running() {
     [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE" 2>/dev/null)" 2>/dev/null
+}
+
+supervised() { [ "$(uname -s)" = "Darwin" ] && [ -f "$PLIST" ]; }
+agent_loaded() { launchctl print "$SERVICE" >/dev/null 2>&1; }
+
+rotate_log() {
+    # server.log is shell-redirected (the daemon can't rotate its own stdout)
+    # — single-slot rotate at 5MB, mirroring the daemon's hook.log rotation.
+    if [ -f "$LOG_FILE" ] && [ "$(stat -f%z "$LOG_FILE" 2>/dev/null || echo 0)" -gt 5242880 ]; then
+        mv -f "$LOG_FILE" "$LOG_FILE.1" 2>/dev/null || true
+    fi
 }
 
 # Fail-loud sync (Phase 1): every step either succeeds or aborts the start —
@@ -163,11 +191,12 @@ start_server() {
 
     sync_source
 
-    # server.log is shell-redirected (the daemon can't rotate its own stdout)
-    # — single-slot rotate at 5MB, mirroring the daemon's hook.log rotation.
-    if [ -f "$LOG_FILE" ] && [ "$(stat -f%z "$LOG_FILE" 2>/dev/null || echo 0)" -gt 5242880 ]; then
-        mv -f "$LOG_FILE" "$LOG_FILE.1" 2>/dev/null || true
+    if supervised; then
+        start_supervised
+        return 0
     fi
+
+    rotate_log
 
     TSX_BIN="$SERVER_DIR/node_modules/.bin/tsx"
     if [ ! -x "$TSX_BIN" ]; then
@@ -197,7 +226,65 @@ start_server() {
     fi
 }
 
+# Hand the launch to launchd. bootstrap loads the job and RunAtLoad starts it;
+# an already-loaded job (stopped by a crash or the crash guard) is kickstarted.
+start_supervised() {
+    rm -f "$STARTS_FILE" "$PID_FILE"
+    if agent_loaded; then
+        launchctl kickstart "$SERVICE" \
+            || { echo "Error: launchctl kickstart $SERVICE failed"; exit 1; }
+    else
+        launchctl bootstrap "gui/$(id -u)" "$PLIST" \
+            || { echo "Error: launchctl bootstrap $PLIST failed"; exit 1; }
+    fi
+
+    local waited=0
+    while ! is_running && [ "$waited" -lt 10 ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    sleep 1
+    if is_running; then
+        echo "tts-server started under launchd (PID $(cat "$PID_FILE"))"
+        log "Started under launchd (PID $(cat "$PID_FILE"))"
+    else
+        echo "tts-server failed to start under launchd — check $LOG_FILE and $TTS_DIR/logs/launchd.log"
+        exit 1
+    fi
+}
+
+# The LaunchAgent's entry point: exec the daemon in the foreground so launchd
+# supervises the real process. Exit 0 means "stay down" (KeepAlive restarts
+# only on an unsuccessful exit), which is how the crash guard stops a loop.
+run_server() {
+    local now recent
+    now=$(date +%s)
+    recent=$( { cat "$STARTS_FILE" 2>/dev/null || true; echo "$now"; } \
+        | awk -v cutoff=$((now - CRASH_WINDOW_SECS)) '$1 >= cutoff')
+    printf '%s\n' "$recent" > "$STARTS_FILE"
+    if [ "$(printf '%s\n' "$recent" | wc -l | tr -d ' ')" -gt "$CRASH_MAX_STARTS" ]; then
+        log "Crash loop: more than $CRASH_MAX_STARTS starts in ${CRASH_WINDOW_SECS}s, staying down until tts-server.sh start"
+        exit 0
+    fi
+
+    TSX_BIN="$SERVER_DIR/node_modules/.bin/tsx"
+    if [ ! -x "$TSX_BIN" ]; then
+        log "run: tsx not found at $TSX_BIN — run setup.sh"
+        exit 1
+    fi
+    rotate_log
+    cd "$SERVER_DIR"
+    echo "$$" > "$PID_FILE"
+    log "Launched by launchd (PID $$)"
+    exec "$TSX_BIN" src/index.ts >> "$LOG_FILE" 2>&1
+}
+
 stop_server() {
+    # bootout unloads the job (SIGTERM, then launchd's exit timeout) so
+    # KeepAlive can't bring it back; RunAtLoad loads it again at next login.
+    if supervised && agent_loaded; then
+        launchctl bootout "$SERVICE" 2>/dev/null || true
+    fi
     if ! is_running; then
         echo "tts-server not running"
         rm -f "$PID_FILE"
@@ -228,16 +315,21 @@ case "${1:-status}" in
     start)   start_server ;;
     stop)    stop_server ;;
     restart) stop_server; start_server ;;
+    run)     run_server ;;
     status)
         if is_running; then
-            echo "running (PID $(cat "$PID_FILE"))"
+            if supervised && agent_loaded; then
+                echo "running under launchd (PID $(cat "$PID_FILE"))"
+            else
+                echo "running (PID $(cat "$PID_FILE"))"
+            fi
         else
             rm -f "$PID_FILE" 2>/dev/null
             echo "stopped"
         fi
         ;;
     *)
-        echo "Usage: $0 {start|stop|status|restart}"
+        echo "Usage: $0 {start|stop|status|restart|run}"
         exit 1
         ;;
 esac
