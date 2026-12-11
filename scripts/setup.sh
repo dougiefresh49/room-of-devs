@@ -89,6 +89,12 @@ if command -v pnpm &>/dev/null; then
     # leave a stale copy under installed src/ (rsync --delete would also
     # wipe it on every restart).
     rm -f "$TTS_SERVER_DEST/src/characters.json"
+    # The mobile SPA bundle, so a launchd start at login (which doesn't
+    # sync) still serves / after this wipe. Same source as tts-server.sh.
+    if [ -f "$PROJECT_DIR/packages/mobile/dist/index.html" ]; then
+        mkdir -p "$TTS_SERVER_DEST/mobile-dist"
+        cp -R "$PROJECT_DIR/packages/mobile/dist/." "$TTS_SERVER_DEST/mobile-dist/"
+    fi
     # src/protocol is a repo symlink into packages/protocol — replace it with
     # real staged files; the installed daemon must never resolve into the repo.
     rm -rf "$TTS_SERVER_DEST/src/protocol"
@@ -442,7 +448,7 @@ log ""
 # restarts it after a crash (tts-server.sh run caps the restarts). This only
 # writes the plist; tts-server.sh start/restart loads it, so setup never
 # starts a second daemon beside one it didn't launch.
-if [ "$(uname -s)" = "Darwin" ]; then
+if [ "$(uname -s)" = "Darwin" ] && [ "$TTS_DIR" = "$HOME/.cursor/tts" ]; then
     PLIST="$HOME/Library/LaunchAgents/com.local.cursor-read-aloud-tts.plist"
     mkdir -p "$HOME/Library/LaunchAgents"
     # launchd's PATH is /usr/bin:/bin:/usr/sbin:/sbin. The daemon needs node

@@ -37,12 +37,13 @@ REPO_SERVER_DIR="$REPO_ROOT/tts-server"
 LABEL="com.local.cursor-read-aloud-tts"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 SERVICE="gui/$(id -u)/$LABEL"
-# Unplanned starts by launchd (crashes), one epoch second per line; start and
-# restart clear it. Too many in a window and `run` stays down instead of
-# re-billing a queue item that crashes the daemon mid-synthesis.
+# Unplanned starts by launchd (crashes), one epoch second per line; only
+# restart clears it, not the hooks' start. Too many in a window and `run`
+# stays down: each crash restart can re-bill a queue item that was mid-
+# synthesis when it died, so the cap allows two restarts, not a loop.
 STARTS_FILE="$TTS_DIR/.tts-server.starts"
 CRASH_WINDOW_SECS=600
-CRASH_MAX_STARTS=5
+CRASH_MAX_STARTS=3
 
 mkdir -p "$(dirname "$LOG_FILE")"
 
@@ -52,7 +53,11 @@ is_running() {
     [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE" 2>/dev/null)" 2>/dev/null
 }
 
-supervised() { [ "$(uname -s)" = "Darwin" ] && [ -f "$PLIST" ]; }
+# The label is per user, so only the default install is supervised; a scratch
+# TTS_DIR must never boot out or relaunch the real Room's job.
+supervised() {
+    [ "$(uname -s)" = "Darwin" ] && [ "$TTS_DIR" = "$HOME/.cursor/tts" ] && [ -f "$PLIST" ]
+}
 agent_loaded() { launchctl print "$SERVICE" >/dev/null 2>&1; }
 
 rotate_log() {
@@ -229,7 +234,9 @@ start_server() {
 # Hand the launch to launchd. bootstrap loads the job and RunAtLoad starts it;
 # an already-loaded job (stopped by a crash or the crash guard) is kickstarted.
 start_supervised() {
-    rm -f "$STARTS_FILE" "$PID_FILE"
+    # Keep the pid file: if KeepAlive relaunched the daemon during the sync,
+    # the file already names the replacement and kickstart leaves it running.
+    [ "${RESET_CRASH_GUARD:-}" = 1 ] && rm -f "$STARTS_FILE"
     if agent_loaded; then
         launchctl kickstart "$SERVICE" \
             || { echo "Error: launchctl kickstart $SERVICE failed"; exit 1; }
@@ -263,7 +270,7 @@ run_server() {
         | awk -v cutoff=$((now - CRASH_WINDOW_SECS)) '$1 >= cutoff')
     printf '%s\n' "$recent" > "$STARTS_FILE"
     if [ "$(printf '%s\n' "$recent" | wc -l | tr -d ' ')" -gt "$CRASH_MAX_STARTS" ]; then
-        log "Crash loop: more than $CRASH_MAX_STARTS starts in ${CRASH_WINDOW_SECS}s, staying down until tts-server.sh start"
+        log "Crash loop: more than $CRASH_MAX_STARTS starts in ${CRASH_WINDOW_SECS}s, staying down until tts-server.sh restart"
         exit 0
     fi
 
@@ -284,6 +291,11 @@ stop_server() {
     # KeepAlive can't bring it back; RunAtLoad loads it again at next login.
     if supervised && agent_loaded; then
         launchctl bootout "$SERVICE" 2>/dev/null || true
+        if agent_loaded; then
+            # Still loaded means KeepAlive could relaunch it mid-sync.
+            echo "Error: launchctl bootout $SERVICE failed; the job is still loaded"
+            exit 1
+        fi
     fi
     if ! is_running; then
         echo "tts-server not running"
@@ -314,7 +326,7 @@ stop_server() {
 case "${1:-status}" in
     start)   start_server ;;
     stop)    stop_server ;;
-    restart) stop_server; start_server ;;
+    restart) stop_server; RESET_CRASH_GUARD=1 start_server ;;
     run)     run_server ;;
     status)
         if is_running; then
