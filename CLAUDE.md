@@ -91,7 +91,8 @@ behind it is fleet `docs/decisions.md` row 9.
   mobile `dist/` rule, hot files).
 - A prompt for UI work states the shared-component requirement explicitly
   (AGENTS.md "Taste").
-- Probe cursor-agent with `agent -p -f "Reply with exactly: OK"` before a
-  big round.
-- A backgrounded `codex exec` that has to write files needs
-  `-s workspace-write`.
+- Before a big round, probe cursor-agent with a one-line "Reply with
+  exactly: OK" prompt, launched the way the `cursor-agent` skill says.
+- A backgrounded codex run that has to write files needs a write-enabled
+  sandbox; the flags live in the `codex-review` and `codex-computer-use`
+  skills.
