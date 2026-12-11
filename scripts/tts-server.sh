@@ -291,6 +291,13 @@ stop_server() {
     # KeepAlive can't bring it back; RunAtLoad loads it again at next login.
     if supervised && agent_loaded; then
         launchctl bootout "$SERVICE" 2>/dev/null || true
+        # bootout returns while launchd is still unloading the job (the
+        # daemon's SIGTERM shutdown runs first), so give the unload time.
+        local unload_wait=0
+        while agent_loaded && [ "$unload_wait" -lt 10 ]; do
+            sleep 1
+            unload_wait=$((unload_wait + 1))
+        done
         if agent_loaded; then
             # Still loaded means KeepAlive could relaunch it mid-sync.
             echo "Error: launchctl bootout $SERVICE failed; the job is still loaded"
