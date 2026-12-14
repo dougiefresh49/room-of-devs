@@ -30,6 +30,7 @@ import { isSdkCard, seedStateOnStartup } from "./state.js";
 import { t3DoneSessionIds } from "./t3-thread-state.js";
 import { reconcileSessionLineage } from "./session-lineage.js";
 import { isLiveSession, isLiveMuted } from "./live-mode.js";
+import { isSiteSessionId } from "./site-id.js";
 import { startLiveTail, stopLiveTail } from "./live-tail.js";
 import { maybeFireDeferredAnnounce } from "./announce.js";
 import { startHid, stopHid } from "./hid-device.js";
@@ -300,7 +301,8 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
     const rawText = item.text.slice(0, GEMINI_INPUT_CAP);
 
     // A site's text is read as written (#204) unless it asked for the rewrite.
-    const verbatim = item.source === "site" && item.rewrite !== true;
+    // That covers a chat "Generate" on a site message (source "say") too.
+    const verbatim = isSiteSessionId(sessionId) && item.rewrite !== true;
     const geminiResult = verbatim
       ? null
       : await processWithGemini(rawText, config.gemini_model, characterCtx);

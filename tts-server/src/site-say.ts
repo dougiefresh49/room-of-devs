@@ -1,13 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "fs";
 import { join } from "path";
 import { spawn } from "child_process";
+import { createHash } from "crypto";
 import { FAILED_DIR, PLAYED_DIR, QUEUE_DIR, TTS_DIR, loadMutedSessions } from "./config.js";
 import { isLiveSession } from "./live-mode.js";
 import { log } from "./logger.js";
 import { siteSessionId } from "./site-id.js";
 import { setSessionState } from "./state.js";
 import { tailnetDnsSuffix, tailnetIPv4 } from "./tailscale-identity.js";
-import { withTurnClaim } from "./turn-dedup.js";
 
 // POST /say (#204): a local tool or page asks for text to be read aloud. Each
 // site is one card; its items ride the same queue, hand-raise, grant and live
@@ -25,6 +25,18 @@ const PER_SITE_PER_WINDOW = 6;
 const ALL_SITES_PER_WINDOW = 20;
 
 let lastQueuedAt = 0;
+/** "<sessionId>:<text hash>" → when that text was queued. One daemon serves /say, so memory is enough. */
+const recentTexts = new Map<string, number>();
+
+function textKey(sessionId: string, text: string): string {
+  return `${sessionId}:${createHash("sha256").update(text.replace(/\s+/g, " ")).digest("hex")}`;
+}
+
+function recentlyQueued(key: string): boolean {
+  const now = Date.now();
+  for (const [k, at] of recentTexts) if (now - at > DEDUP_WINDOW_MS) recentTexts.delete(k);
+  return recentTexts.has(key);
+}
 const windows = new Map<string, { start: number; count: number }>();
 
 function overBudget(key: string, max: number): boolean {
@@ -102,12 +114,8 @@ export function handleSay(body: unknown, origin: string | undefined): SayResult 
     return { status: 429, body: { ok: false, error: "rate limited" } };
   }
   // A double-clicked button is one read, not two bills.
-  const claimed = withTurnClaim(
-    text,
-    short,
-    (sameTextAgeMs) => sameTextAgeMs === null || sameTextAgeMs > DEDUP_WINDOW_MS,
-  );
-  if (claimed !== true) {
+  const dedupKey = textKey(sessionId, text);
+  if (recentlyQueued(dedupKey)) {
     return { status: 200, body: { ok: true, sessionId, site, deduped: true } };
   }
 
@@ -133,11 +141,13 @@ export function handleSay(body: unknown, origin: string | undefined): SayResult 
   };
   mkdirSync(QUEUE_DIR, { recursive: true });
   // The card first, so a queue item never lands for a session with no card.
+  // A muted site keeps a card too (idle, no raised hand), so retention sees it.
   const muted = loadMutedSessions().includes(sessionId);
-  if (!muted) setSessionState(sessionId, "hand_raised", { name: site });
+  setSessionState(sessionId, muted ? "idle" : "hand_raised", { name: site });
   const tmp = `${filepath}.tmp`;
   writeFileSync(tmp, JSON.stringify(item, null, 2));
   renameSync(tmp, filepath);
+  recentTexts.set(dedupKey, Date.now());
   log("site", `Queued: ${filename} (${text.length} chars)${rewrite ? " rewrite" : ""}`);
 
   const notify = join(TTS_DIR, "scripts", "notify_queued.sh");
@@ -178,11 +188,8 @@ export function siteThread(sessionId: string): SiteThreadItem[] {
         if (q?.conversation_id !== sessionId || typeof q.text !== "string") continue;
         const epoch = Number(q.timestamp);
         const at = Number.isFinite(epoch) ? new Date(epoch * 1000).toISOString() : null;
-        const head = typeof q.title === "string" ? `${q.title}\n\n` : "";
-        items.push({
-          name,
-          item: { role: "agent", text: (head + q.text).slice(0, 2000), at, final: true },
-        });
+        // The text exactly as queued: the chat matches saved clips on it.
+        items.push({ name, item: { role: "agent", text: q.text.slice(0, 2000), at, final: true } });
       } catch {
         /* a torn or foreign file */
       }
