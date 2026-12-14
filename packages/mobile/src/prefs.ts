@@ -13,6 +13,7 @@
  *   - mobile_speed_mult           number in SPEED_STEPS  (default 1)
  *   - mobile_listened_files       JSON string[] of replay filenames heard
  *   - mobile_cleared_files        JSON string[] of replay filenames cleared
+ *   - mobile_room_filter_v1       "all" | AgentKind      (default "all"; Active tab filter, #204)
  *
  * Daemon-side migration of hidden-devs/output is a deliberate post-cutover
  * follow-up (owner decision #7); until then they stay device-local. Speed,
@@ -20,7 +21,10 @@
  * controller + replay history; same keys so history survives cutover.
  */
 
+import type { AgentKind } from "./agent-ext.js";
+
 export type OutputDevice = "mac" | "phone";
+export type RoomFilter = "all" | AgentKind;
 export type LaunchModel = "" | "fable" | "opus" | "sonnet" | "haiku";
 
 const OUTPUT_KEY = "mobile_output_device";
@@ -33,6 +37,8 @@ const LISTENED_KEY = "mobile_listened_files";
 const CLEARED_KEY = "mobile_cleared_files";
 /** Per-session live-narration mute intent (default unmuted when absent). */
 const LIVE_MUTE_PREF_KEY = "mobile_live_mute_pref_v1";
+const ROOM_FILTER_KEY = "mobile_room_filter_v1";
+const ROOM_FILTERS: readonly RoomFilter[] = ["all", "t3", "site", "team", "claude"];
 
 const INITIAL_HIDDEN_DEV_NAMES = ["job-search-2026"];
 const LAUNCH_MODELS: readonly LaunchModel[] = ["", "fable", "opus", "sonnet", "haiku"];
@@ -69,6 +75,8 @@ interface PrefsSnapshot {
   listened: ReadonlySet<string>;
   /** Replay filenames hidden from the history list ("Clear messages"). */
   cleared: ReadonlySet<string>;
+  /** Active tab card-type filter. */
+  roomFilter: RoomFilter;
 }
 
 let snapshot: PrefsSnapshot = loadSnapshot();
@@ -81,6 +89,7 @@ function loadSnapshot(): PrefsSnapshot {
     speed: loadSpeed(),
     listened: loadStrSet(LISTENED_KEY),
     cleared: loadStrSet(CLEARED_KEY),
+    roomFilter: loadRoomFilter(),
   };
 }
 
@@ -110,6 +119,20 @@ export function setOutputDevice(value: OutputDevice): void {
   if (output === snapshot.output) return;
   write(OUTPUT_KEY, output);
   emit({ ...snapshot, output });
+}
+
+// --- room filter (Active tab card type) -----------------------------------
+
+function loadRoomFilter(): RoomFilter {
+  const value = read(ROOM_FILTER_KEY);
+  return ROOM_FILTERS.includes(value as RoomFilter) ? (value as RoomFilter) : "all";
+}
+
+export function setRoomFilter(value: RoomFilter): void {
+  const roomFilter = ROOM_FILTERS.includes(value) ? value : "all";
+  if (roomFilter === snapshot.roomFilter) return;
+  write(ROOM_FILTER_KEY, roomFilter);
+  emit({ ...snapshot, roomFilter });
 }
 
 // --- hidden devs ------------------------------------------------------------

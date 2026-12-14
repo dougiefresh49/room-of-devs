@@ -25,7 +25,8 @@ import { isProcessing } from "./playback-locks.js";
 import { log } from "./logger.js";
 import { updateJsonFile } from "./json-file-lock.js";
 import { loadTeamMap, writeTeamMap, tmuxForSession } from "./team-map.js";
-import { clearLiveSession } from "./live-mode.js";
+import { clearLiveSession, isLiveSession } from "./live-mode.js";
+import { isSiteSessionId } from "./site-id.js";
 import { t3DoneSessionIds, t3UnsettledSessions } from "./t3-thread-state.js";
 
 // Room state for a single Claude Code session. One JSON file per session at
@@ -56,6 +57,25 @@ export const SDK_CARD_TTL_MS = 12 * 60 * 60 * 1000;
 /** True if this card belongs to an SDK-harness (T3 Code) session. */
 export function isSdkCard(sessionId: string): boolean {
   return readState(sessionId)?.sdk === true;
+}
+
+/** How long a site card (#204) stays after its last message, live off. */
+const SITE_CARD_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** A site card that has one in the room. */
+export function isSiteCard(sessionId: string): boolean {
+  return isSiteSessionId(sessionId) && readState(sessionId) !== null;
+}
+
+/**
+ * A site has no process, so no pid decides its card: it stays while live
+ * (autoplay) is on, while a message waits, or for a day after the last one.
+ */
+export function siteCardKept(sessionId: string, ageMs: number | null): boolean {
+  if (!isSiteSessionId(sessionId)) return false;
+  if (isLiveSession(sessionId)) return true;
+  if (sessionHasQueuedItems(sessionId.slice(0, 12))) return true;
+  return ageMs != null && ageMs < SITE_CARD_TTL_MS;
 }
 
 function statePath(sessionId: string): string {
@@ -333,6 +353,7 @@ export function seedStateOnStartup(): void {
         // swept as an orphan at boot (#102).
         if (unsettled?.has(sid)) continue;
         const age = sessionStateAgeMs(sid);
+        if (siteCardKept(sid, age)) continue;
         if (isSdkCard(sid) && age != null && age < SDK_CARD_TTL_MS) continue;
         if (isSdkCard(sid) && sessionHasQueuedItems(sid.slice(0, 12))) continue;
         if (settled.has(sid)) continue;

@@ -9,6 +9,7 @@ import {
   sessionCard,
   sessionStateAgeMs,
   SDK_CARD_TTL_MS,
+  siteCardKept,
 } from "./state.js";
 import { findTranscript } from "./live-tail.js";
 import { loadSettledSessions, recordSettledSession } from "./t3-settled.js";
@@ -63,6 +64,10 @@ export function reapRoomCards(misses: Map<string, number>): void {
     }
     const age = sessionStateAgeMs(sid);
     if (age != null && age < REAPER_MIN_AGE_MS) {
+      misses.delete(sid);
+      continue;
+    }
+    if (siteCardKept(sid, age)) {
       misses.delete(sid);
       continue;
     }

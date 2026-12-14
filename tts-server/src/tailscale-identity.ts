@@ -28,6 +28,8 @@ export type TailnetOwner = { key: string } | null;
 const cache = new Map<string, { verdict: TailnetOwner; expiresAt: number }>();
 const inFlight = new Map<string, Promise<TailnetOwner>>();
 let selfUserId: string | null = null;
+/** The tailnet's MagicDNS suffix ("tailXXXX.ts.net"), read with the self id. */
+let dnsSuffix: string | null = null;
 /** When selfUserId was read; re-read after PASS_TTL_MS so a retag or account switch is seen. */
 let selfReadAt = 0;
 let selfPending: Promise<string | null> | null = null;
@@ -96,9 +98,16 @@ async function resolveSelfUserId(): Promise<string | null> {
   if (!selfPending) {
     selfPending = runCli(["status", "--json"])
       .then((out) => {
-        const self = (
-          parseWithIdStrings(out ?? "") as { Self?: { UserID?: unknown; Tags?: unknown } } | null
-        )?.Self;
+        const status = parseWithIdStrings(out ?? "") as {
+          Self?: { UserID?: unknown; Tags?: unknown };
+          MagicDNSSuffix?: unknown;
+        } | null;
+        const self = status?.Self;
+        const suffix = status?.MagicDNSSuffix;
+        dnsSuffix =
+          typeof suffix === "string" && /^[a-z0-9.-]+\.ts\.net$/i.test(suffix)
+            ? suffix.toLowerCase()
+            : null;
         // A tagged Mac's UserID is the shared tagged-devices user, which every
         // tagged node on the tailnet carries: refuse rather than admit them all.
         if (tagged(self?.Tags)) {
@@ -118,6 +127,15 @@ async function resolveSelfUserId(): Promise<string | null> {
       });
   }
   return selfPending;
+}
+
+/**
+ * This tailnet's MagicDNS suffix, or null when Tailscale can't say or the Mac
+ * is tagged. Hosts under it are the owner's own devices; any other *.ts.net
+ * name (a Funnel site, say) is not.
+ */
+export async function tailnetDnsSuffix(): Promise<string | null> {
+  return (await resolveSelfUserId()) ? dnsSuffix : null;
 }
 
 async function check(ip: string): Promise<TailnetOwner> {

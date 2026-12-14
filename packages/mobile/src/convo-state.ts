@@ -371,12 +371,19 @@ class ConvoStore {
       // WITHOUT live: in announce mode a final never produces a now-playing
       // frame, so this is the only signal that the response landed — without
       // it the chat stays stale and a pending echo reads "sending…" forever.
-      if (openAgent && openAgent.state !== this.openAgentState) {
+      // A site card can stay hand_raised across messages; its card's last
+      // activity moves with each one, so that is part of its key.
+      const stateKey = openAgent
+        ? openAgent.site
+          ? `${openAgent.state}|${openAgent.lastActivityAt ?? ""}`
+          : openAgent.state
+        : null;
+      if (openAgent && stateKey !== this.openAgentState) {
         if (this.openAgentState !== null) {
           this.threadRev++;
           dirty = true;
         }
-        this.openAgentState = openAgent.state;
+        this.openAgentState = stateKey;
       }
       if (openAgent?.live?.on) {
         const fp = liveFreshFingerprint(openAgent);

@@ -22,6 +22,7 @@ import {
   updateLiveEntry,
 } from "./live-mode.js";
 import { log } from "./logger.js";
+import { isSiteSessionId } from "./site-id.js";
 
 // Tails the Claude Code transcript .jsonl of every live-mode session and
 // enqueues intermediate assistant messages (source "live-cc") as they appear.
@@ -325,7 +326,8 @@ function sessionStateOf(sessionId: string): string | null {
 function reconcile(): void {
   const live = loadLiveSessions();
   for (const [sessionId, entry] of Object.entries(live)) {
-    if (!entry?.on) continue;
+    // A site card's live is autoplay (index.ts); it has no transcript to tail.
+    if (!entry?.on || isSiteSessionId(sessionId)) continue;
     if (!tailers.has(sessionId)) startTailer(sessionId);
   }
   for (const sessionId of [...tailers.keys()]) {

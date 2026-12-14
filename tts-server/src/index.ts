@@ -30,6 +30,7 @@ import { isSdkCard, seedStateOnStartup } from "./state.js";
 import { t3DoneSessionIds } from "./t3-thread-state.js";
 import { reconcileSessionLineage } from "./session-lineage.js";
 import { isLiveSession, isLiveMuted } from "./live-mode.js";
+import { isSiteSessionId } from "./site-id.js";
 import { startLiveTail, stopLiveTail } from "./live-tail.js";
 import { maybeFireDeferredAnnounce } from "./announce.js";
 import { startHid, stopHid } from "./hid-device.js";
@@ -58,6 +59,8 @@ interface QueueItem {
   conversation_id?: string;
   source?: string;
   thread_title?: string;
+  /** Site items (#204): opt in to the Gemini character rewrite. */
+  rewrite?: boolean;
   timestamp?: string;
 }
 
@@ -297,7 +300,12 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
 
     const rawText = item.text.slice(0, GEMINI_INPUT_CAP);
 
-    const geminiResult = await processWithGemini(rawText, config.gemini_model, characterCtx);
+    // A site's text is read as written (#204) unless it asked for the rewrite.
+    // That covers a chat "Generate" on a site message (source "say") too.
+    const verbatim = isSiteSessionId(sessionId) && item.rewrite !== true;
+    const geminiResult = verbatim
+      ? null
+      : await processWithGemini(rawText, config.gemini_model, characterCtx);
     let processed = geminiResult?.text ?? fallbackClean(rawText);
 
     if (!processed.trim()) {
@@ -310,7 +318,9 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
     // response so a chatty turn can't bill 4,800 chars per progress beat.
     const cap = isIntermediate
       ? Math.min(1000, geminiResult ? TTS_CHAR_CAP : FALLBACK_CHAR_CAP)
-      : geminiResult
+      : // A site's own words (#204, owner yes 2026-12-14) get the full cap;
+        // the low one is for rough fallback cleanups of agent markdown.
+        geminiResult || verbatim
         ? TTS_CHAR_CAP
         : FALLBACK_CHAR_CAP;
     processed = truncateForTTS(processed, cap);

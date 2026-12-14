@@ -41,6 +41,7 @@ import {
   cleanupSession,
   hasQueuedItems,
   isSdkCard,
+  isSiteCard,
 } from "../state.js";
 import { hasSavedUpdate } from "../replay-store.js";
 import { settledEntry } from "../t3-settled.js";
@@ -968,9 +969,13 @@ export function isMobileActionType(type: string): boolean {
 export function dispatch(msg: PanelMessage): void {
   switch (msg.type) {
     case "set_live":
-      // Live narration for team (tmux) or SDK-harness (T3) sessions.
-      if (msg.on && !(isTeamSession(msg.sessionId) || isSdkCard(msg.sessionId))) {
-        emitNotice("Live mode needs a team or T3 session");
+      // Live narration for team (tmux) or SDK-harness (T3) sessions; on a
+      // site card (#204) live is autoplay of each new message to the phone.
+      if (
+        msg.on &&
+        !(isTeamSession(msg.sessionId) || isSdkCard(msg.sessionId) || isSiteCard(msg.sessionId))
+      ) {
+        emitNotice("Live mode needs a team, T3 or site card");
         return;
       }
       setLiveSession(msg.sessionId, msg.on, { muted: msg.muted });

@@ -83,6 +83,11 @@ export const AgentViewSchema = v.object({
   injectable: v.boolean(),
   /** SDK-harness (T3 Code) session. Additive — readers default false. */
   sdk: v.optional(v.boolean()),
+  /**
+   * A site card: a local tool or page that POSTs text to `/say` (#204). Never
+   * replyable; live on means autoplay to the phone. Additive; readers default false.
+   */
+  site: v.optional(v.boolean()),
   /** Reply capability across team inject and provisioned SDK dispatch. */
   replyable: v.optional(v.boolean()),
   live: v.nullable(AgentLiveSchema),

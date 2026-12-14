@@ -27,6 +27,8 @@ import { pickerPayload } from "./session-catalog.js";
 import { log } from "./logger.js";
 import { t3BrowserAuth } from "./t3-browser-auth.js";
 import { tailnetIPv4, tailnetOwner } from "./tailscale-identity.js";
+import { handleSay, siteOriginAllowed, siteThread } from "./site-say.js";
+import { isSiteSessionId } from "./site-id.js";
 import { transcriptThread } from "./services/transcript.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -222,10 +224,25 @@ function safePathUnder(root: string, rel: string): string | null {
   return resolved;
 }
 
-function readBody(req: IncomingMessage): Promise<string> {
+class BodyTooLarge extends Error {}
+
+/** `maxBytes`: reject (and stop buffering) a body past this size. */
+function readBody(req: IncomingMessage, maxBytes = Infinity): Promise<string> {
   return new Promise((resolveBody, reject) => {
     const chunks: Buffer[] = [];
-    req.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+    let size = 0;
+    req.on("data", (c) => {
+      const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+      size += buf.length;
+      if (size > maxBytes) {
+        // Drain the rest unread so the 413 still reaches the caller.
+        req.removeAllListeners("data");
+        req.resume();
+        reject(new BodyTooLarge());
+        return;
+      }
+      chunks.push(buf);
+    });
     req.on("end", () => resolveBody(Buffer.concat(chunks).toString("utf-8")));
     req.on("error", reject);
   });
@@ -538,6 +555,9 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   }
   const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
   const method = req.method ?? "GET";
+  // Site read-aloud (#204): pages on this Mac have no token, and the Mac's own
+  // tailnet address is refused below, so /say alone admits this Mac directly.
+  const isSay = url.pathname === "/say";
 
   // 1. The static token, only from this Mac itself (panel, agents' curls).
   // 2. A tailnet peer signed in as this Mac's Tailscale user (#191). Not the
@@ -554,6 +574,8 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     if (url.searchParams.has("t")) {
       setAuthCookie(res, token);
     }
+  } else if (isSay && isLocalRequest(req, hostname)) {
+    rateKey = "local";
   } else {
     const peerIp = tailnetIPv4(req.socket.remoteAddress);
     const owner = peerIp && peerIp !== boundTailnetIp ? await tailnetOwner(peerIp) : null;
@@ -561,7 +583,8 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     // The client may have gone away (an SSE reconnect) while we checked.
     if (req.destroyed || res.destroyed || res.writableEnded) return;
     const admitted = owner ?? t3;
-    if (!admitted) {
+    // A T3 browser session is not a tailnet identity; /say wants one.
+    if (!admitted || (isSay && !owner)) {
       unauthorized(res);
       return;
     }
@@ -572,6 +595,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   // Every credential here is ambient (a network identity, T3's cookie, or the
   // token cookie, which a page on any other 127.0.0.1 port also sends), so a
   // write must come from our own origin. Curls and the panel send no Origin.
+  if (isSay) {
+    await handleSayRoute(req, res, method);
+    return;
+  }
   if (method !== "GET" && method !== "HEAD" && !sameOriginOrNone(req)) {
     sendJson(res, 403, { ok: false, error: "cross-origin" });
     return;
@@ -657,7 +684,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       sendJson(res, 400, { error: "invalid sessionId" });
       return;
     }
-    const items = transcriptThread(sessionId);
+    const items = isSiteSessionId(sessionId) ? siteThread(sessionId) : transcriptThread(sessionId);
     if (!items) {
       sendJson(res, 404, { error: "transcript not found" });
       return;
@@ -843,6 +870,52 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
 
   res.writeHead(404);
   res.end();
+}
+
+/**
+ * /say for an admitted caller. A browser page may call it cross-origin only
+ * from this Mac or the owner's tailnet (siteOriginAllowed), so CORS is
+ * answered for those origins alone; curls send no Origin and need none.
+ */
+async function handleSayRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+): Promise<void> {
+  const origin = req.headers.origin;
+  if (origin !== undefined) {
+    if (!(await siteOriginAllowed(origin))) {
+      sendJson(res, 403, { ok: false, error: "origin" });
+      return;
+    }
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+  }
+  if (method === "OPTIONS") {
+    res.writeHead(204, {
+      "Access-Control-Allow-Methods": "POST",
+      "Access-Control-Allow-Headers": "Content-Type",
+      "Access-Control-Allow-Private-Network": "true",
+      "Access-Control-Max-Age": "600",
+    });
+    res.end();
+    return;
+  }
+  if (method !== "POST") {
+    sendJson(res, 405, { ok: false });
+    return;
+  }
+  let body: unknown;
+  try {
+    const raw = await readBody(req, 64 * 1024);
+    body = raw ? JSON.parse(raw) : null;
+  } catch (err) {
+    if (err instanceof BodyTooLarge) sendJson(res, 413, { ok: false, error: "body too large" });
+    else sendJson(res, 400, { ok: false, error: "invalid JSON" });
+    return;
+  }
+  const result = handleSay(body, origin);
+  sendJson(res, result.status, result.body);
 }
 
 /** Optional port override for smoke tests. */

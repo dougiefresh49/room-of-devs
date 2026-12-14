@@ -15,6 +15,8 @@
 @import "tailwindcss/preflight.css" layer(base);
 @import "@room/ui/tailwind.css";
 @import "@room/ui/components.css";
+/* RIG primitives (Tag for the site card marker, #204). */
+@import "@room/ui/rig.css";
 @source "../../ui/src";
 @source "./";
 
