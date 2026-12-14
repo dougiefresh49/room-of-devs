@@ -14,6 +14,7 @@ import {
   loadNicknames,
 } from "./config.js";
 import { getCharacter } from "./dynamic-response.js";
+import { isSiteSessionId } from "./site-id.js";
 import { projectsForSessions, resolveEffectiveVoices } from "./session-voice.js";
 import type { SessionState } from "./state.js";
 import type { NowPlaying } from "./protocol/index.js";
@@ -358,6 +359,7 @@ export function buildSnapshot(): AgentView[] {
         queuedPreview: queuedPreviewFrom(queueIndex.get(shortSession)),
         injectable: inTeam,
         sdk: state.sdk === true,
+        ...(isSiteSessionId(sessionId) ? { site: true } : {}),
         replyable: inTeam || (state.sdk === true && t3Provisioned),
         live: liveEntry?.on
           ? {

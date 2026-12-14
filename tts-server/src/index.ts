@@ -58,6 +58,8 @@ interface QueueItem {
   conversation_id?: string;
   source?: string;
   thread_title?: string;
+  /** Site items (#204): opt in to the Gemini character rewrite. */
+  rewrite?: boolean;
   timestamp?: string;
 }
 
@@ -297,7 +299,11 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
 
     const rawText = item.text.slice(0, GEMINI_INPUT_CAP);
 
-    const geminiResult = await processWithGemini(rawText, config.gemini_model, characterCtx);
+    // A site's text is read as written (#204) unless it asked for the rewrite.
+    const verbatim = item.source === "site" && item.rewrite !== true;
+    const geminiResult = verbatim
+      ? null
+      : await processWithGemini(rawText, config.gemini_model, characterCtx);
     let processed = geminiResult?.text ?? fallbackClean(rawText);
 
     if (!processed.trim()) {
