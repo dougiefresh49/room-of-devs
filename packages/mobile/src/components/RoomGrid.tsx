@@ -23,6 +23,8 @@ interface RoomGridProps {
   onChat: (agent: AgentView) => void;
   onHide: (rawName: string) => void;
   onDismiss: (sessionId: string) => void;
+  /** Shown when `agents` is empty. */
+  emptyText?: string;
 }
 
 export function RoomGrid({
@@ -38,9 +40,10 @@ export function RoomGrid({
   onChat,
   onHide,
   onDismiss,
+  emptyText = "No agents in the room",
 }: RoomGridProps) {
   if (agents.length === 0) {
-    return <p className="px-1 py-8 text-center text-sm text-fg-muted">No agents in the room</p>;
+    return <p className="px-1 py-8 text-center text-sm text-fg-muted">{emptyText}</p>;
   }
   const counts = new Map<AgentKind, number>();
   for (const agent of agents) {

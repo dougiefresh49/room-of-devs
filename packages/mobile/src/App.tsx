@@ -42,6 +42,7 @@ import {
   subscribePrefs,
 } from "./prefs.js";
 import { convo } from "./convo-state.js";
+import { byRecentActivity } from "./agent-ext.js";
 import { Header } from "./components/Header.js";
 import { RoomGrid } from "./components/RoomGrid.js";
 import { SettledGrid, type SettledPlay } from "./components/SettledGrid.js";
@@ -51,6 +52,8 @@ import { MiniPlayer } from "./components/MiniPlayer.js";
 import { ConvoSheet } from "./components/ConvoSheet.js";
 import { Toast } from "./components/Toast.js";
 import { PickerSheet } from "./components/PickerSheet.js";
+
+type RoomTab = "active" | "working" | "settled";
 
 /** Shared coarse clock (15s) for the phone-chip staleness belt. */
 function useClock(intervalMs = 15_000): number {
@@ -136,8 +139,8 @@ export function App() {
   const clock = useClock();
   const catchUp = useCatchUp();
   const [pickerOpen, setPickerOpen] = useState(false);
-  // Active / Settled switch (#134): per-device view state, Active on load.
-  const [roomTab, setRoomTab] = useState<"active" | "settled">("active");
+  // Active / Working / Settled switch (#134, #206): per-device view state, Active on load.
+  const [roomTab, setRoomTab] = useState<RoomTab>("active");
   const { all: replayAll, loaded: replayLoaded, refresh: refreshReplays } = useReplayList();
   // Settled "Play latest" requests in flight, by sessionId (double-tap guard;
   // the daemon is the billing authority either way).
@@ -149,7 +152,8 @@ export function App() {
   const snapshot = state.snapshot;
   const nowPlaying = snapshot?.nowPlaying ?? null;
   const allAgents = selectVisibleAgents(state);
-  const roomAgents = allAgents.filter((agent) => !isHiddenName(agent.name));
+  const roomAgents = allAgents.filter((agent) => !isHiddenName(agent.name)).sort(byRecentActivity);
+  const workingAgents = roomAgents.filter((agent) => agent.state === "working");
   const settled = (snapshot?.settled ?? []).filter((s) => !isHiddenName(s.name));
   // A settled play saves its clip after the now-playing key the replay list
   // refetches on, so refetch when a settled update retires or a settled play
@@ -334,6 +338,21 @@ export function App() {
     audioController.onFilesRemoved(files);
   };
 
+  // Active and Working share one grid; only the card list differs.
+  const gridProps = {
+    nowPlaying,
+    clock,
+    output: prefs.output,
+    filter: prefs.roomFilter,
+    onFilter: setRoomFilter,
+    isGrantPending: (sessionId: string) => selectGrantPending(state, sessionId),
+    onGrant: handleGrant,
+    onReplayLast: handleReplayLast,
+    onChat: handleChat,
+    onHide: handleHide,
+    onDismiss: handleDismiss,
+  };
+
   return (
     <div className="min-h-dvh bg-bg text-fg">
       {protocolMismatch ? (
@@ -357,10 +376,10 @@ export function App() {
       />
 
       <main className="mx-auto w-full max-w-xl px-4 py-4 pb-28">
-        <Tabs value={roomTab} onValueChange={(v) => setRoomTab(v as "active" | "settled")}>
+        <Tabs value={roomTab} onValueChange={(v) => setRoomTab(v as RoomTab)}>
           <TabsList
             aria-label="Room view"
-            className="mb-3 grid grid-cols-2 rounded-lg border border-line-strong p-0.5"
+            className="mb-3 grid grid-cols-3 rounded-lg border border-line-strong p-0.5"
           >
             <TabsTrigger value="active" className="py-2 text-sm">
               Active
@@ -373,6 +392,20 @@ export function App() {
                     {raisedCount}
                   </span>
                   <span className="sr-only">{`, ${raisedCount} with an update ready`}</span>
+                </>
+              ) : null}
+            </TabsTrigger>
+            <TabsTrigger value="working" className="py-2 text-sm">
+              Working
+              {workingAgents.length > 0 ? (
+                <>
+                  <span
+                    aria-hidden
+                    className="font-[family-name:var(--rig-mono)] text-[11px] text-fg-faint"
+                  >
+                    {workingAgents.length}
+                  </span>
+                  <span className="sr-only">{`, ${workingAgents.length} threads`}</span>
                 </>
               ) : null}
             </TabsTrigger>
@@ -393,26 +426,17 @@ export function App() {
           </TabsList>
 
           <TabsContent value="active">
-            <RoomGrid
-              agents={roomAgents}
-              nowPlaying={nowPlaying}
-              clock={clock}
-              output={prefs.output}
-              filter={prefs.roomFilter}
-              onFilter={setRoomFilter}
-              isGrantPending={(sessionId) => selectGrantPending(state, sessionId)}
-              onGrant={handleGrant}
-              onReplayLast={handleReplayLast}
-              onChat={handleChat}
-              onHide={handleHide}
-              onDismiss={handleDismiss}
-            />
+            <RoomGrid agents={roomAgents} {...gridProps} />
 
             <HiddenDevs
               hiddenNames={prefs.hiddenNames}
               agents={allAgents}
               onShow={(rawName) => setDevHidden(rawName, false)}
             />
+          </TabsContent>
+
+          <TabsContent value="working">
+            <RoomGrid agents={workingAgents} emptyText="No threads working" {...gridProps} />
           </TabsContent>
 
           <TabsContent value="settled">
