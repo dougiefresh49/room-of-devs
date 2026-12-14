@@ -13,7 +13,9 @@
  *
  * Injectable (team/tmux) and SDK (T3) sessions get "Chat" (chunk E) → opens the
  * conversation sheet (chat + live call). Other sessions keep the classic
- * grant/replay behavior with no chat/call surface (spec §B3).
+ * grant/replay behavior with no chat/call surface (spec §B3). Site cards (#204)
+ * carry a RIG "Site" tag by the name and get "Chat" to read their past
+ * messages; the sheet shows them no reply surface.
  */
 import type { AgentView, NowPlaying } from "@room/protocol";
 import {
@@ -23,6 +25,7 @@ import {
   ProjectChip,
   QueuedPreview,
   StateBadge,
+  Tag,
 } from "@room/ui";
 import { isPhoneFrame } from "@room/room-client";
 import type { OutputDevice } from "../prefs.js";
@@ -103,6 +106,7 @@ export function AgentCard({
             >
               {displayName}
             </div>
+            {agent.site ? <Tag className="shrink-0">site</Tag> : null}
           </div>
           <StateBadge state={agent.state} />
           <div className="chips">

@@ -117,7 +117,10 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
   // convo-state owns callView: go-live sets it, send-a-text/end-live/live-off
   // clear it. Honor it directly — during the sub-second go-live optimism window
   // (callView true, liveOn not yet) the CALL surface is already shown.
-  const callView = state.callView;
+  // Site cards (#204) have no call surface: live there means autoplay to this
+  // phone, so the sheet always stays on the chat (read-only thread).
+  const site = agent.site === true;
+  const callView = state.callView && !site;
   const elapsed = fmtElapsed(state.liveStartedAt, now);
   const ackFlash = state.ackFlashUntil != null && now < state.ackFlashUntil;
   const liveBusy = state.liveTransition !== "idle";
@@ -346,7 +349,7 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
         <SheetTitle className="sr-only">{`Conversation with ${name}`}</SheetTitle>
         <div className="relative mx-auto h-full max-w-xl overflow-hidden">
           {/* CALL surface — the "forward" screen: off-right until callView. */}
-          {chatEligible ? (
+          {chatEligible && !site ? (
             <div
               className={`cv-slide absolute inset-0 ${callView ? "translate-x-0" : "translate-x-full"}`}
               aria-hidden={!callView}

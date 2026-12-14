@@ -60,6 +60,16 @@ function normalizeWs(s: string): string {
   return s.replace(/\s+/g, " ").trim();
 }
 
+const AUTOPLAY_HINT = "Autoplay new messages to this phone";
+
+/** Header pill text; a site card's live reads as autoplay (#204). */
+function pillLabel(site: boolean, liveOn: boolean, transition: LiveTransition): string {
+  if (transition === "starting") return site ? "Turning on…" : "Going live…";
+  if (transition === "ending") return site ? "Turning off…" : "Ending…";
+  if (site) return liveOn ? "Autoplay on" : "Autoplay";
+  return liveOn ? "Live" : "Go live";
+}
+
 export function ChatView({
   agent,
   items,
@@ -85,6 +95,8 @@ export function ChatView({
   onSend,
 }: ChatViewProps) {
   const name = agent.label || agent.name;
+  // Site cards (#204): live means autoplay to this phone; no reply, no call.
+  const site = agent.site === true;
   const working = agent.state === "working";
   const activity = agent.live?.lastActivity?.label ?? "";
   const tools = agent.live?.toolCount ?? 0;
@@ -176,7 +188,7 @@ export function ChatView({
   let statusText = agent.state === "hand_raised" ? "update ready" : "ready";
   if (liveOn) {
     dot = "bg-accent cv-breathe";
-    statusText = "live · call continues";
+    statusText = site ? "autoplay on" : "live · call continues";
   } else if (working) {
     dot = "bg-state-working";
     statusText = "working…";
@@ -204,7 +216,7 @@ export function ChatView({
 
         {chatEligible ? (
           <>
-            {liveOn ? (
+            {liveOn && !site ? (
               <button
                 type="button"
                 onClick={onToggleMute}
@@ -221,6 +233,7 @@ export function ChatView({
               onClick={liveOn ? onEndLive : onGoLive}
               disabled={liveBusy}
               aria-disabled={liveBusy}
+              title={site ? AUTOPLAY_HINT : undefined}
               className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-bold tracking-wide transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 ${
                 liveOn
                   ? "border-accent bg-accent/15 text-accent shadow-[0_0_14px_color-mix(in_srgb,var(--room-accent)_22%,transparent)]"
@@ -230,13 +243,7 @@ export function ChatView({
               <span
                 className={`size-[7px] rounded-full ${liveOn ? "bg-accent cv-breathe" : "bg-accent/50"}`}
               />
-              {liveTransition === "starting"
-                ? "Going live…"
-                : liveTransition === "ending"
-                  ? "Ending…"
-                  : liveOn
-                    ? "Live"
-                    : "Go live"}
+              {pillLabel(site, liveOn, liveTransition)}
             </button>
           </>
         ) : null}
@@ -252,7 +259,7 @@ export function ChatView({
       </div>
 
       {/* live pin (chatting mid-live) — one row, not a second header */}
-      {liveOn && !callView ? (
+      {liveOn && !callView && !site ? (
         <div className="flex shrink-0 items-center gap-2 border-b border-accent/20 bg-accent/[0.06] px-3 py-1.5">
           <button
             type="button"
@@ -334,7 +341,7 @@ export function ChatView({
                 {tools ? ` · ${tools} tool${tools === 1 ? "" : "s"}` : ""}
                 {liveOn && liveMuted ? " · audio off" : ""}
               </div>
-            ) : chatEligible ? (
+            ) : chatEligible && !site ? (
               <div className="mt-0.5 text-[11px] text-fg-faint">
                 {liveOn && liveMuted
                   ? "watching — text only"
@@ -353,6 +360,10 @@ export function ChatView({
           placeholder={`Reply to ${name}…`}
           onSend={onSend}
         />
+      ) : site ? (
+        <div className="shrink-0 border-t border-line bg-bg-elevated px-4 py-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] text-center text-[13px] text-fg-muted">
+          {liveOn ? "New messages play on this phone" : AUTOPLAY_HINT}
+        </div>
       ) : chatEligible ? (
         <div className="shrink-0 border-t border-line bg-bg-elevated px-4 py-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] text-center text-[13px] text-fg-muted">
           Replies for T3 sessions come with Phase B — use the T3 app.
