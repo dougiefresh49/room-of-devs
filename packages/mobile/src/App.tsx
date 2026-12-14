@@ -38,6 +38,7 @@ import {
   pruneToFiles,
   setDevHidden,
   setOutputDevice,
+  setRoomFilter,
   subscribePrefs,
 } from "./prefs.js";
 import { convo } from "./convo-state.js";
@@ -397,6 +398,8 @@ export function App() {
               nowPlaying={nowPlaying}
               clock={clock}
               output={prefs.output}
+              filter={prefs.roomFilter}
+              onFilter={setRoomFilter}
               isGrantPending={(sessionId) => selectGrantPending(state, sessionId)}
               onGrant={handleGrant}
               onReplayLast={handleReplayLast}

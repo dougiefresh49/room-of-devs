@@ -11,9 +11,20 @@ export type AgentLiveExt = NonNullable<AgentView["live"]> & {
   lastEmitAt?: string | null;
 };
 
+/** Card type for the Active tab filter, derived on the client. */
+export type AgentKind = "site" | "t3" | "team" | "claude";
+
+export function agentKind(agent: AgentView): AgentKind {
+  if (agent.site === true) return "site";
+  if ((agent as AgentViewExt).sdk === true) return "t3";
+  if (agent.isTeam) return "team";
+  return "claude";
+}
+
+/** Site cards open the thread to read past messages, but never take replies. */
 export function isChatEligible(agent: AgentView): boolean {
   const ext = agent as AgentViewExt;
-  return agent.injectable || ext.sdk === true;
+  return agent.injectable || ext.sdk === true || agent.site === true;
 }
 
 /** Phase B optional field — may be absent until protocol lane merges. */
@@ -24,6 +35,7 @@ export function readReplyable(agent: AgentView): boolean | undefined {
 
 /** Composer + call "Send a text" gate — deploy-skew fallback to injectable. */
 export function isReplyComposerEligible(agent: AgentView): boolean {
+  if (agent.site === true) return false;
   return readReplyable(agent) ?? agent.injectable;
 }
 
