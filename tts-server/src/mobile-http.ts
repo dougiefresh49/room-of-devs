@@ -224,6 +224,8 @@ function safePathUnder(root: string, rel: string): string | null {
   return resolved;
 }
 
+class BodyTooLarge extends Error {}
+
 /** `maxBytes`: reject (and stop buffering) a body past this size. */
 function readBody(req: IncomingMessage, maxBytes = Infinity): Promise<string> {
   return new Promise((resolveBody, reject) => {
@@ -233,8 +235,10 @@ function readBody(req: IncomingMessage, maxBytes = Infinity): Promise<string> {
       const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
       size += buf.length;
       if (size > maxBytes) {
-        req.destroy();
-        reject(new Error("body too large"));
+        // Drain the rest unread so the 413 still reaches the caller.
+        req.removeAllListeners("data");
+        req.resume();
+        reject(new BodyTooLarge());
         return;
       }
       chunks.push(buf);
@@ -905,8 +909,9 @@ async function handleSayRoute(
   try {
     const raw = await readBody(req, 64 * 1024);
     body = raw ? JSON.parse(raw) : null;
-  } catch {
-    sendJson(res, 400, { ok: false, error: "invalid JSON" });
+  } catch (err) {
+    if (err instanceof BodyTooLarge) sendJson(res, 413, { ok: false, error: "body too large" });
+    else sendJson(res, 400, { ok: false, error: "invalid JSON" });
     return;
   }
   const result = handleSay(body, origin);
