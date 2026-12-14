@@ -318,7 +318,9 @@ async function processQueueFile(filePath: string, auto = false): Promise<void> {
     // response so a chatty turn can't bill 4,800 chars per progress beat.
     const cap = isIntermediate
       ? Math.min(1000, geminiResult ? TTS_CHAR_CAP : FALLBACK_CHAR_CAP)
-      : geminiResult
+      : // A site's own words (#204, owner yes 2026-12-14) get the full cap;
+        // the low one is for rough fallback cleanups of agent markdown.
+        geminiResult || verbatim
         ? TTS_CHAR_CAP
         : FALLBACK_CHAR_CAP;
     processed = truncateForTTS(processed, cap);

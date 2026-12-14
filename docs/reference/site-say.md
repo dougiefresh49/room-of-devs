@@ -19,7 +19,7 @@ From another tailnet device, use the Mac's tailnet address (`mobile_url.sh` prin
 | `text` | required | Up to 4,800 chars; longer gets 413. |
 | `site` | optional | The card's name. Defaults to the page's Origin host (`localhost:5173`). Required when there is no Origin, for example from curl. |
 | `title` | optional | Shown above the message in the chat view. |
-| `rewrite` | optional | `true` runs the Gemini character rewrite. By default the text is read as written, cleaned for speech and cut at the fallback cap (about 1,200 chars). |
+| `rewrite` | optional | `true` runs the Gemini character rewrite. By default the text is read as written, cleaned for speech, up to the full 4,800 chars. |
 
 Replies: 202 `{ ok, sessionId, site, queued, live, muted }`, or 200 `{ deduped: true }` when the same site sent the same text in the last 60 s.
 
