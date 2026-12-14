@@ -54,3 +54,13 @@ export function liveFreshFingerprint(agent: AgentView): string {
     agent.state,
   ].join("\0");
 }
+
+/**
+ * Newest activity first: the hook's last prompt/stop touch (`lastActivityAt`),
+ * falling back to `raisedAt`. Cards with neither sink to the end; ties keep
+ * the daemon's order (stable sort).
+ */
+export function byRecentActivity(a: AgentView, b: AgentView): number {
+  const at = (x: AgentView) => Date.parse(x.lastActivityAt ?? x.raisedAt ?? "") || 0;
+  return at(b) - at(a);
+}
