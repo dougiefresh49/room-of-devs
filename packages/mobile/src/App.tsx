@@ -40,6 +40,7 @@ import {
   setOutputDevice,
   setRoomFilter,
   subscribePrefs,
+  type RoomFilter,
 } from "./prefs.js";
 import { convo } from "./convo-state.js";
 import { byRecentActivity } from "./agent-ext.js";
@@ -141,6 +142,8 @@ export function App() {
   const [pickerOpen, setPickerOpen] = useState(false);
   // Active / Working / Settled switch (#134, #206): per-device view state, Active on load.
   const [roomTab, setRoomTab] = useState<RoomTab>("active");
+  // Working's type filter stays in memory; the saved pref is Active's (#204).
+  const [workingFilter, setWorkingFilter] = useState<RoomFilter>("all");
   const { all: replayAll, loaded: replayLoaded, refresh: refreshReplays } = useReplayList();
   // Settled "Play latest" requests in flight, by sessionId (double-tap guard;
   // the daemon is the billing authority either way).
@@ -343,8 +346,6 @@ export function App() {
     nowPlaying,
     clock,
     output: prefs.output,
-    filter: prefs.roomFilter,
-    onFilter: setRoomFilter,
     isGrantPending: (sessionId: string) => selectGrantPending(state, sessionId),
     onGrant: handleGrant,
     onReplayLast: handleReplayLast,
@@ -426,7 +427,12 @@ export function App() {
           </TabsList>
 
           <TabsContent value="active">
-            <RoomGrid agents={roomAgents} {...gridProps} />
+            <RoomGrid
+              agents={roomAgents}
+              filter={prefs.roomFilter}
+              onFilter={setRoomFilter}
+              {...gridProps}
+            />
 
             <HiddenDevs
               hiddenNames={prefs.hiddenNames}
@@ -436,7 +442,13 @@ export function App() {
           </TabsContent>
 
           <TabsContent value="working">
-            <RoomGrid agents={workingAgents} emptyText="No threads working" {...gridProps} />
+            <RoomGrid
+              agents={workingAgents}
+              filter={workingFilter}
+              onFilter={setWorkingFilter}
+              emptyText="No threads working"
+              {...gridProps}
+            />
           </TabsContent>
 
           <TabsContent value="settled">
