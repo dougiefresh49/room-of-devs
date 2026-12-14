@@ -78,7 +78,10 @@ export type SayResult = { status: number; body: Record<string, unknown> };
 
 function cleanName(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
-  const s = value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  const s = value
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   return s ? s.slice(0, max) : null;
 }
 
