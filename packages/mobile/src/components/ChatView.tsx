@@ -136,10 +136,11 @@ export function ChatView({
   }, [items, ackAts, pendingReplies]);
 
   // Finished turns collapse into one "Worked for …" row (#217). The last turn
-  // stays expanded while the agent works or speaks (a live clip mid-turn
-  // flips the state to speaking): /thread marks the trailing agent message
-  // final even mid-turn.
-  const turnOpen = working || agent.state === "speaking";
+  // stays expanded while the agent works, or speaks while live (a live clip
+  // mid-turn flips the state to speaking; a granted final does too, so
+  // speaking outside live keeps the turn collapsed): /thread marks the
+  // trailing agent message final even mid-turn.
+  const turnOpen = working || (liveOn && agent.state === "speaking");
   const blocks = useMemo(
     () =>
       groupTurns(
