@@ -16,13 +16,15 @@ export type AgentKind = "site" | "t3" | "team" | "claude";
 
 export function agentKind(agent: AgentView): AgentKind {
   if (agent.site === true) return "site";
-  if ((agent as AgentViewExt).sdk === true) return "t3";
+  if ((agent as AgentViewExt).sdk === true || agent.provider) return "t3";
   if (agent.isTeam) return "team";
   return "claude";
 }
 
 /** Site cards open the thread to read past messages, but never take replies. */
 export function isChatEligible(agent: AgentView): boolean {
+  // Other-provider T3 threads have no thread here to read or reply to.
+  if (agent.provider) return false;
   const ext = agent as AgentViewExt;
   return agent.injectable || ext.sdk === true || agent.site === true;
 }
