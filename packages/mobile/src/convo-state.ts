@@ -82,6 +82,12 @@ export interface ConvoSnapshot {
    * the mute control is disabled and shows the target state.
    */
   muteTransition: MuteTransition;
+  /**
+   * Sessions whose End was sent but whose live-off the daemon hasn't confirmed
+   * yet. The docked bar hides them so End reads as instant (#220). Global,
+   * not open-session scoped.
+   */
+  liveEnding: ReadonlySet<string>;
 }
 
 class ConvoStore {
@@ -106,6 +112,8 @@ class ConvoStore {
   private openAgentState: string | null = null;
   /** Sessions whose live-muted mode we auto-started on a chat send. */
   private readonly autoLiveSessions = new Set<string>();
+  /** End sent, live-off not yet seen in a snapshot (see ConvoSnapshot). */
+  private liveEnding: ReadonlySet<string> = new Set<string>();
   private lastLiveThreadBumpAt = 0;
   private liveThreadBumpTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -231,6 +239,22 @@ class ConvoStore {
     this.emit();
   }
 
+  /** Hide a session from the live bar until a snapshot shows its live off. */
+  hideLiveUntilOff(sessionId: string): void {
+    if (this.liveEnding.has(sessionId)) return;
+    this.liveEnding = new Set(this.liveEnding).add(sessionId);
+    this.emit();
+  }
+
+  /** The End failed: show the session's live bar again. */
+  unhideLive(sessionId: string): void {
+    if (!this.liveEnding.has(sessionId)) return;
+    const next = new Set(this.liveEnding);
+    next.delete(sessionId);
+    this.liveEnding = next;
+    this.emit();
+  }
+
   // --- set_live transition guard ------------------------------------------
 
   /** Current in-flight live transition for a session. */
@@ -342,6 +366,16 @@ class ConvoStore {
       }
     }
 
+    // Ending sessions settle once the daemon shows them live-off (or gone).
+    if (this.liveEnding.size && snap) {
+      const stillOn = new Set(snap.agents.filter((a) => a.live?.on).map((a) => a.sessionId));
+      const next = new Set([...this.liveEnding].filter((sid) => stillOn.has(sid)));
+      if (next.size !== this.liveEnding.size) {
+        this.liveEnding = next;
+        dirty = true;
+      }
+    }
+
     // New now-playing frame → count live clips / trigger thread refetch.
     const np = snap?.nowPlaying ?? null;
     const key = np ? nowPlayingKey(np) : null;
@@ -431,6 +465,7 @@ class ConvoStore {
       pendingReplies: sid ? (this.pendingReplies.get(sid) ?? []) : [],
       liveTransition: sid ? (this.liveTransitions.get(sid) ?? "idle") : "idle",
       muteTransition: sid ? (this.muteTransitions.get(sid) ?? "idle") : "idle",
+      liveEnding: this.liveEnding,
     };
   }
 

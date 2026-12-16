@@ -17,6 +17,7 @@ import { Sheet, SheetContent, SheetTitle } from "@room/ui";
 import { client, requestWithTimeout } from "../client.js";
 import { audioController } from "../audio/controller.js";
 import { convo, useConvo } from "../convo-state.js";
+import { endLiveCall } from "../live-actions.js";
 import { useThread } from "../thread.js";
 import { clearDraft } from "../drafts.js";
 import { getLiveMutePref, setLiveMutePref, getPrefs } from "../prefs.js";
@@ -256,27 +257,7 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
     }
   };
 
-  const handleEndLive = async () => {
-    const token = convo.beginLiveTransition(sessionId, "ending");
-    if (token === null) return;
-    // Stop phone audio first, clear live state (slides to chat), then tell the
-    // daemon — order per §B2. No phone_done here: it would release the grant
-    // window before set_live off lands, letting one more clip bill (#147).
-    convo.clearAutoLive(sessionId);
-    audioController.stop({ reportDone: false });
-    convo.endLive(sessionId);
-    try {
-      const r = await requestWithTimeout({ type: "set_live", sessionId, on: false } as Command);
-      if (!convo.isLiveTransitionCurrent(sessionId, token)) return;
-      if (!r.ok) audioController.announce("Couldn't end live");
-    } catch {
-      if (convo.isLiveTransitionCurrent(sessionId, token)) {
-        audioController.announce("Couldn't end live");
-      }
-    } finally {
-      convo.endLiveTransition(sessionId, token);
-    }
-  };
+  const handleEndLive = () => void endLiveCall(sessionId);
 
   const handleToggleMute = async () => {
     const targetMuted = !liveMuted;
@@ -358,8 +339,13 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
     if (!convo.isAutoLive(sessionId)) return;
     convo.clearAutoLive(sessionId);
     if (agent?.live?.on && readLiveMuted(agent)) {
-      void requestWithTimeout({ type: "set_live", sessionId, on: false } as Command).catch(
-        () => {},
+      // Keep the muted auto-live off the docked live bar while it ends (#220).
+      convo.hideLiveUntilOff(sessionId);
+      void requestWithTimeout({ type: "set_live", sessionId, on: false } as Command).then(
+        (r) => {
+          if (!r.ok) convo.unhideLive(sessionId);
+        },
+        () => convo.unhideLive(sessionId),
       );
     }
   };
