@@ -136,17 +136,19 @@ export function ChatView({
   }, [items, ackAts, pendingReplies]);
 
   // Finished turns collapse into one "Worked for …" row (#217). The last turn
-  // stays expanded while the agent works: /thread marks the trailing agent
-  // message final even mid-turn.
+  // stays expanded while the agent works or speaks (a live clip mid-turn
+  // flips the state to speaking): /thread marks the trailing agent message
+  // final even mid-turn.
+  const turnOpen = working || agent.state === "speaking";
   const blocks = useMemo(
     () =>
       groupTurns(
         rows,
         (r) => (r.kind === "msg" ? r.item : null),
         (r) => r.kind === "pending" || (r.kind === "msg" && isOwnerTurn(r.item)),
-        working,
+        turnOpen,
       ),
-    [rows, working],
+    [rows, turnOpen],
   );
 
   // Which play affordance an agent FINAL bubble gets (owner 2026-08-15): the
@@ -165,7 +167,7 @@ export function ChatView({
     if (item.role === "thinking" || (step && item.role === "agent" && !item.final)) {
       // Read-aloud for a step: free replay when a clip of it exists, else
       // on-demand synthesis (billable, same as older finals).
-      const replay = findReplayForFinal(replayAll, agent.sessionId, item.text);
+      const replay = findReplayForFinal(replayAll, agent.sessionId, item.text, true);
       return replay ? { kind: "replay", entry: replay } : { kind: "generate", text: item.text };
     }
     if (item.role !== "agent" || !item.final) return null;

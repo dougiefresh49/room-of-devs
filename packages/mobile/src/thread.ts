@@ -70,11 +70,14 @@ export function findReplayForFinal(
   replays: readonly ReplayEntry[],
   sessionId: string,
   text: string,
+  /** Steps (#217) also match clips live mode spoke for intermediates. */
+  includeLive = false,
 ): ReplayEntry | null {
   const prefix = normalizeWs(text).slice(0, 200);
   if (!prefix) return null;
   for (const e of replays) {
-    if (e.sessionId !== sessionId || e.kind === "ack" || e.kind === "live" || !e.file) continue;
+    if (e.sessionId !== sessionId || e.kind === "ack" || !e.file) continue;
+    if (e.kind === "live" && !includeLive) continue;
     if (normalizeWs(e.rawText || "").startsWith(prefix)) return e; // newest-first ⇒ first match
   }
   return null;
@@ -134,9 +137,10 @@ export type ThreadBlock<R> =
  * Collapse each finished turn like T3 Code (#217): the rows between the
  * owner's message and the turn's last final agent message become one
  * "Worked for …" block. `boundary` marks an owner turn (a message, a slash
- * command, a pending echo). The last turn stays expanded while
- * `lastInProgress`, since `/thread` marks the trailing agent message final
- * even mid-turn.
+ * command, a pending echo); only a segment that opens with an owner message
+ * groups, so site threads (all finals, no owner) and a window that starts
+ * mid-turn stay flat. The last turn stays expanded while `lastInProgress`,
+ * since `/thread` marks the trailing agent message final even mid-turn.
  */
 export function groupTurns<R>(
   rows: readonly R[],
@@ -150,11 +154,12 @@ export function groupTurns<R>(
     // One segment: an optional owner row, then everything up to the next one.
     const owner = boundary(rows[i]) ? rows[i] : null;
     if (owner) out.push({ kind: "row", row: owner });
+    const ownerItem = owner ? item(owner) : null;
     const first = owner ? i + 1 : i;
     let end = first;
     while (end < rows.length && !boundary(rows[end])) end++;
     let fin = -1;
-    if (end < rows.length || !lastInProgress) {
+    if (ownerItem && (end < rows.length || !lastInProgress)) {
       for (let j = end - 1; j >= first; j--) {
         const it = item(rows[j]);
         if (it?.role === "agent" && it.final) {
@@ -164,12 +169,12 @@ export function groupTurns<R>(
       }
     }
     let k = first;
-    if (fin > first) {
-      const start = owner ? (item(owner)?.at ?? null) : null;
+    if (ownerItem && fin > first) {
       out.push({
         kind: "turn",
-        key: `${start ?? "lead"}|${item(rows[first])?.at ?? first}`,
-        label: workedLabel(start, item(rows[fin])?.at ?? null),
+        // Stable across refetches: the owner message, not a row index.
+        key: `${ownerItem.at ?? ""}|${ownerItem.text.slice(0, 32)}`,
+        label: workedLabel(ownerItem.at, item(rows[fin])?.at ?? null),
         steps: rows.slice(first, fin),
       });
       k = fin;

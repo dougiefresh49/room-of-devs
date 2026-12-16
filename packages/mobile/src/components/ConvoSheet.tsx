@@ -55,8 +55,8 @@ function fmtElapsed(startedAt: number | null, now: number): string {
 
 /** Marker on the history entries the open sheet owns: 1 = chat, 2 = call view. */
 const HISTORY_KEY = "roomConvo";
-/** The first depth this document pushed above (entries at or below it are not ours to pop). */
-const BASE_KEY = "roomConvoBase";
+/** The depth of the entry beneath a pushed one. */
+const PREV_KEY = "roomConvoPrev";
 const DOC_KEY = "roomConvoDoc";
 const DOC_ID = Math.random().toString(36).slice(2);
 
@@ -72,15 +72,17 @@ function depthOf(st: Record<string, unknown>): number {
 
 /**
  * Browser back (Android's edge swipe, the back button) steps back through the
- * sheet instead of leaving the app. The sheet keeps one same-URL history
- * entry per level: the chat, and the call view on top of it. Levels are
- * pushed only when the sheet opens or the call view shows, which follow a
- * tap, so every push has user activation (#218: a push from a popstate
- * handler has none, and Chrome then marks the entry below as skippable, so
- * the next back left the app). Back pops a level and `onBack` follows it
- * (call view to chat, chat to closed) without pushing. Leaving a level any
- * other way pops its entry, so the stack never grows. history.go() is async;
- * `pending` swallows its popstate and re-syncs afterwards.
+ * sheet instead of leaving the app. The sheet keeps a same-URL history entry
+ * per level it was opened to: the chat, and the call view on top of it. An
+ * entry is pushed only when the depth rises, which follows a tap (opening the
+ * sheet, Go live, the Call pill), and one tap pushes at most one entry (#218:
+ * a push without user activation, as from a popstate handler, makes Chrome
+ * mark the entry below as skippable, so the next back left the app). Opening
+ * a live card straight into the call view therefore pushes one entry, and
+ * back from there closes the sheet. Back pops a level and `onBack` follows it
+ * without pushing. Leaving a level any other way pops its entry, or rewrites
+ * it when the level below was never pushed, so the stack never grows.
+ * history.back() is async; `pending` swallows its popstate and re-syncs.
  */
 const backNav = { depth: 0, pending: false, onBack: (_depth: number) => {} };
 
@@ -89,30 +91,29 @@ function syncHistory(): void {
   const st = historyRecord();
   const cur = depthOf(st);
   if (backNav.depth > cur) {
-    const ours = st[DOC_KEY] === DOC_ID;
-    const base = ours && typeof st[BASE_KEY] === "number" ? (st[BASE_KEY] as number) : cur;
-    for (let d = cur + 1; d <= backNav.depth; d++) {
-      window.history.pushState(
-        { ...historyRecord(), [HISTORY_KEY]: d, [BASE_KEY]: base, [DOC_KEY]: DOC_ID },
-        "",
-      );
-    }
+    window.history.pushState(
+      { ...st, [HISTORY_KEY]: backNav.depth, [PREV_KEY]: cur, [DOC_KEY]: DOC_ID },
+      "",
+    );
   } else if (backNav.depth < cur) {
-    const base =
-      st[DOC_KEY] === DOC_ID && typeof st[BASE_KEY] === "number" ? (st[BASE_KEY] as number) : cur;
-    const pops = cur - Math.max(backNav.depth, base);
-    if (pops > 0) {
+    const ours = st[DOC_KEY] === DOC_ID;
+    const prev = typeof st[PREV_KEY] === "number" ? (st[PREV_KEY] as number) : 0;
+    if (ours && prev >= backNav.depth) {
       backNav.pending = true;
-      window.history.go(-pops);
-    } else {
-      // Left over from before a reload: going back could load the old
-      // document, so only rewrite the marker.
-      const { [HISTORY_KEY]: _d, [BASE_KEY]: _b, [DOC_KEY]: _i, ...rest } = st;
-      window.history.replaceState(
-        backNav.depth > 0 ? { ...rest, [HISTORY_KEY]: backNav.depth } : rest,
-        "",
-      );
+      window.history.back();
+      return;
     }
+    // The level below was never pushed, or the marker is left over from
+    // before a reload (going back could load the old document): rewrite it.
+    const { [HISTORY_KEY]: _d, [PREV_KEY]: _p, [DOC_KEY]: _i, ...rest } = st;
+    window.history.replaceState(
+      backNav.depth === 0
+        ? rest
+        : ours
+          ? { ...st, [HISTORY_KEY]: backNav.depth }
+          : { ...rest, [HISTORY_KEY]: backNav.depth },
+      "",
+    );
   }
 }
 
