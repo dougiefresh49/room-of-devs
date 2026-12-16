@@ -30,8 +30,6 @@ interface ChatViewProps {
   pendingReplies: readonly PendingReply[];
   replayAll: ReplayEntry[];
   liveOn: boolean;
-  /** A live-mode clip of this session is playing: a mid-turn intermediate. */
-  liveClipPlaying: boolean;
   callView: boolean;
   elapsed: string;
   ackAts: readonly string[];
@@ -79,7 +77,6 @@ export function ChatView({
   pendingReplies,
   replayAll,
   liveOn,
-  liveClipPlaying,
   callView,
   elapsed,
   ackAts,
@@ -139,11 +136,14 @@ export function ChatView({
   }, [items, ackAts, pendingReplies]);
 
   // Finished turns collapse into one "Worked for …" row (#217). The last turn
-  // stays expanded while the agent works or a live clip (an intermediate)
-  // plays, which flips the state to speaking mid-turn; a played final also
-  // reads as speaking, so the state alone can't tell them apart. /thread
-  // marks the trailing agent message final even mid-turn.
-  const turnOpen = working || liveClipPlaying;
+  // stays expanded while the agent works (/thread marks the trailing agent
+  // message final even mid-turn). `speaking` keeps the previous answer: a
+  // live clip mid-turn follows `working`, a played final or replay follows a
+  // finished turn, and the state alone can't tell those apart.
+  const turnOpenRef = useRef(true);
+  if (working) turnOpenRef.current = true;
+  else if (agent.state === "idle" || agent.state === "hand_raised") turnOpenRef.current = false;
+  const turnOpen = turnOpenRef.current;
   const blocks = useMemo(
     () =>
       groupTurns(
