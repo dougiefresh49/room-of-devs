@@ -406,8 +406,8 @@ export interface T3ThreadMessage {
 /**
  * The newest `limit` finished messages of a T3 thread, oldest first, each
  * text capped at `maxChars` in SQL so a long thread stays inside the read
- * buffer. Null when the store predates v2 or sqlite fails, so /thread can
- * 404 instead of showing an empty chat.
+ * buffer. Null when the store predates v2 or sqlite fails, and /thread
+ * answers 404 (the phone then keeps whatever it last showed).
  */
 export function t3ThreadMessages(
   threadId: string,

@@ -246,6 +246,8 @@ export function t3Thread(threadId: string): ThreadItem[] | null {
       // "Delegated task <node id> (<title>) in child thread <id> [completed]:"
       const task = /^Delegated task \S+ \((.+)\) in child thread \S+ \[(\w+)\]/.exec(line);
       if (task) line = `Delegated task ${task[2]}: ${task[1]}`;
+      // Events read as labels ("Interrupted"), not sentences.
+      line = line.replace(/[.:]\s*$/, "");
       return { role: "event", text: line.slice(0, T3_EVENT_CHARS), at: m.at };
     }
     return { role: "user", text: text.slice(0, MAX_USER_CHARS), at: m.at };
