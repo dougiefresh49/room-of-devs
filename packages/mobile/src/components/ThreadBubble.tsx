@@ -11,7 +11,7 @@
  * (update/generate both synthesize) vs the free replay. The parent resolves
  * which action applies and handles the dispatch.
  */
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { IconPlay, IconSparkle, SummaryText } from "@room/ui";
 import type { ReplayEntry, ThreadItem } from "../api.js";
 import { IconChevron } from "../icons.js";
@@ -121,8 +121,34 @@ function PlayChip({
           <IconSparkle /> Play update
         </button>
       ) : play?.kind === "generate" ? (
-        <button type="button" onClick={() => onSpeakText(play.text)} className={CHIP_CLASS}>
-          <IconSparkle /> Play
-        </button>
+        <GenerateChip text={play.text} onSpeakText={onSpeakText} />
       ) : null;
+}
+
+/** How long a billable Play stays disabled after a tap: synthesis takes a few
+ *  seconds, and the chip turns into a free replay once the clip lands. */
+const GENERATE_COOLDOWN_MS = 30_000;
+
+/** Billable synthesis: one tap per cooldown, so a double tap bills once. */
+function GenerateChip({ text, onSpeakText }: { text: string; onSpeakText: (text: string) => void }) {
+  const [sent, setSent] = useState(false);
+  useEffect(() => {
+    if (!sent) return;
+    const id = setTimeout(() => setSent(false), GENERATE_COOLDOWN_MS);
+    return () => clearTimeout(id);
+  }, [sent]);
+  return (
+    <button
+      type="button"
+      disabled={sent}
+      onClick={() => {
+        if (sent) return;
+        setSent(true);
+        onSpeakText(text);
+      }}
+      className={`${CHIP_CLASS} disabled:opacity-60`}
+    >
+      <IconSparkle /> {sent ? "Playing…" : "Play"}
+    </button>
+  );
 }

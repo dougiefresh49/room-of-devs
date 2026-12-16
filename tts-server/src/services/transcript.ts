@@ -23,6 +23,9 @@ const MAX_TEXT_CHARS = 20_000;
 /** User entries stay at the reply limit (4,000). Harness-injected bodies
  *  (skills, command expansions) are dropped or collapsed below (#214). */
 const MAX_USER_CHARS = 4_000;
+/** Thinking rows (#213) stay at the speak_text limit, and tailMessages caps
+ *  how many ride along, so /thread stays near the ~1MB bound above. */
+const MAX_THINKING_CHARS = 4_000;
 
 export interface TranscriptEntry {
   /** "thinking" = an assistant thinking block (#213); "event" = a one-line
@@ -42,8 +45,11 @@ export interface TranscriptEntry {
 function injectedUserEvent(entry: any, text: string): string | null {
   const skill = /^Base directory for this skill: (\S+)/.exec(text);
   if (skill) return `Loaded skill ${skill[1].replace(/\/+$/, "").split("/").pop()}`;
-  const command = /<command-name>\s*\/?([^<\s]+)\s*<\/command-name>/.exec(text);
-  if (command) return `/${command[1]}`;
+  if (/^<command-(name|message)>/.test(text)) {
+    const name = /<command-name>\s*\/?([^<\s]+)\s*<\/command-name>/.exec(text)?.[1];
+    const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(text)?.[1].trim() ?? "";
+    if (name) return `/${name}${args ? ` ${args}` : ""}`.slice(0, MAX_USER_CHARS);
+  }
   if (text === "[Request interrupted by user]" || text === "[Request interrupted by user for tool use]") {
     return "Interrupted";
   }
@@ -99,7 +105,7 @@ function parseEntries(raw: string): TranscriptEntry[] {
     } else if (entry?.type === "assistant") {
       for (const block of blocks) {
         if (block?.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim()) {
-          items.push({ role: "thinking", text: block.thinking.trim().slice(0, MAX_TEXT_CHARS), at });
+          items.push({ role: "thinking", text: block.thinking.trim().slice(0, MAX_THINKING_CHARS), at });
           continue;
         }
         if (block?.type !== "text" || typeof block.text !== "string" || !block.text.trim()) {
@@ -151,11 +157,14 @@ function endsTurn(item: TranscriptEntry): boolean {
 }
 
 /** The last `limit` user/agent messages plus the thinking and event rows
- *  between them, so thinking rows don't crowd out history (#213). */
+ *  between them, so thinking rows don't crowd out history (#213). At most
+ *  3 × limit rows in all, which bounds the response size. */
 export function tailMessages<T extends TranscriptEntry>(items: T[], limit: number): T[] {
   if (limit <= 0) return [];
+  const maxRows = limit * 3;
   let seen = 0;
   for (let i = items.length - 1; i >= 0; i--) {
+    if (items.length - i >= maxRows) return items.slice(i);
     if (items[i].role !== "user" && items[i].role !== "agent") continue;
     if (++seen === limit) return items.slice(i);
   }

@@ -80,6 +80,11 @@ export function findReplayForFinal(
   return null;
 }
 
+/** What the owner sent: a message, or a slash command (shown as an event). */
+export function isOwnerTurn(it: { role: string; text: string }): boolean {
+  return it.role === "user" || (it.role === "event" && it.text.startsWith("/"));
+}
+
 /** The last FINAL agent text in a thread (call-view idle/pending fallback). */
 export function lastFinalText(items: readonly ThreadItem[]): string {
   for (let i = items.length - 1; i >= 0; i--) {

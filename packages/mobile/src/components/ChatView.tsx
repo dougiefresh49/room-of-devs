@@ -15,7 +15,7 @@ import type { AgentView } from "@room/protocol";
 import { SummaryText } from "@room/ui";
 import type { LiveTransition, PendingReply } from "../convo-state.js";
 import type { ReplayEntry, ThreadItem } from "../api.js";
-import { findReplayForFinal } from "../thread.js";
+import { findReplayForFinal, isOwnerTurn } from "../thread.js";
 import { IconArrowLeft, IconChevron, IconSpeaker, IconSpeakerOff } from "../icons.js";
 import { Avatar } from "./Avatar.js";
 import { ThreadBubble, type BubblePlayAction } from "./ThreadBubble.js";
@@ -125,7 +125,7 @@ export function ChatView({
     }
     // Optimistic echoes, render-filtered against the transcript so a fresh
     // refetch never shows the same message twice (store reconcile lags a beat).
-    const userTexts = items.filter((it) => it.role === "user").map((it) => normalizeWs(it.text));
+    const userTexts = items.filter(isOwnerTurn).map((it) => normalizeWs(it.text));
     for (const p of pendingReplies) {
       const needle = normalizeWs(p.text);
       if (userTexts.some((t) => t.includes(needle))) continue;

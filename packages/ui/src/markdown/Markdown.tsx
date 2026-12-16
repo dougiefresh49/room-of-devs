@@ -6,6 +6,21 @@ import remarkGfm from "remark-gfm";
 
 export type LinkPolicy = "inert" | "external";
 
+interface MdNode {
+  type: string;
+  children?: MdNode[];
+}
+
+/** Raw HTML in a message ("wrap it in <Sheet>") shows as the text that was
+ *  typed. Without this, rehype-sanitize drops it and the words vanish. */
+function remarkHtmlAsText() {
+  const walk = (node: MdNode) => {
+    if (node.type === "html") node.type = "text";
+    node.children?.forEach(walk);
+  };
+  return walk;
+}
+
 /** Memoized: the mobile chat re-renders every second while live, and a
  *  thread of long reports must not re-run the markdown pipeline each tick. */
 export const Markdown = memo(function Markdown({
@@ -48,7 +63,7 @@ export const Markdown = memo(function Markdown({
   return (
     <div className={className}>
       <ReactMarkdown
-        remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkBreaks]}
+        remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkBreaks, remarkHtmlAsText]}
         rehypePlugins={[rehypeSanitize]}
         components={components}
       >

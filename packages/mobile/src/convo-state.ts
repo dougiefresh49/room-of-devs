@@ -25,6 +25,7 @@ import { useSyncExternalStore } from "react";
 import type { PanelSnapshot } from "@room/protocol";
 import { nowPlayingKey } from "@room/room-client";
 import { liveFreshFingerprint } from "./agent-ext.js";
+import { isOwnerTurn } from "./thread.js";
 
 const ACK_FLASH_MS = 4000;
 const LIVE_THREAD_BUMP_MS = 2500;
@@ -212,7 +213,7 @@ class ConvoStore {
   ): void {
     const list = this.pendingReplies.get(sessionId);
     if (!list?.length) return;
-    const userTexts = items.filter((it) => it.role === "user").map((it) => normalizeWs(it.text));
+    const userTexts = items.filter(isOwnerTurn).map((it) => normalizeWs(it.text));
     const cutoff = Date.now() - PENDING_REPLY_TTL_MS;
     const next = list.filter((p) => {
       if (p.at < cutoff) return false;

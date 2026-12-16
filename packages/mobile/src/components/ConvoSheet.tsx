@@ -61,28 +61,40 @@ function ownsHistoryTop(): boolean {
   return !!st && typeof st === "object" && (st as Record<string, unknown>)[HISTORY_KEY] === true;
 }
 
+function pushOwnedEntry(): void {
+  window.history.pushState({ ...(window.history.state ?? {}), [HISTORY_KEY]: true }, "");
+}
+
 /**
  * Browser back (Android's edge swipe, the back button) closes the sheet
  * instead of leaving the app: opening pushes one same-URL history entry, and
- * popping it calls `onBack`. Closing any other way pops that entry, so the
- * stack never grows.
+ * popping it closes the sheet. Closing any other way pops that entry, so the
+ * stack never grows. history.back() is async, so `backPending` covers a close
+ * and reopen inside that gap: the stray popstate is swallowed and the reopened
+ * sheet gets its entry back.
  */
-function useBackCloses(open: boolean, onBack: () => void): void {
-  const onBackRef = useRef(onBack);
-  onBackRef.current = onBack;
-  useEffect(() => {
-    if (!open) return;
-    if (!ownsHistoryTop()) {
-      window.history.pushState({ ...(window.history.state ?? {}), [HISTORY_KEY]: true }, "");
+const backNav = { open: false, backPending: false, onBack: () => {} };
+if (typeof window !== "undefined") {
+  window.addEventListener("popstate", () => {
+    if (backNav.backPending) {
+      backNav.backPending = false;
+      if (backNav.open && !ownsHistoryTop()) pushOwnedEntry();
+      return;
     }
-    const onPop = () => {
-      if (!ownsHistoryTop()) onBackRef.current();
-    };
-    window.addEventListener("popstate", onPop);
-    return () => {
-      window.removeEventListener("popstate", onPop);
-      if (ownsHistoryTop()) window.history.back();
-    };
+    if (backNav.open && !ownsHistoryTop()) backNav.onBack();
+  });
+}
+
+function useBackCloses(open: boolean, onBack: () => void): void {
+  backNav.onBack = onBack;
+  useEffect(() => {
+    backNav.open = open;
+    if (open) {
+      if (!backNav.backPending && !ownsHistoryTop()) pushOwnedEntry();
+    } else if (!backNav.backPending && ownsHistoryTop()) {
+      backNav.backPending = true;
+      window.history.back();
+    }
   }, [open]);
 }
 
