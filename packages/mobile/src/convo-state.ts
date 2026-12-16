@@ -246,7 +246,7 @@ class ConvoStore {
     this.emit();
   }
 
-  /** The End failed: show the session's live bar again. */
+  /** Show the session on the live bar again (End failed, or a new live started). */
   unhideLive(sessionId: string): void {
     if (!this.liveEnding.has(sessionId)) return;
     const next = new Set(this.liveEnding);

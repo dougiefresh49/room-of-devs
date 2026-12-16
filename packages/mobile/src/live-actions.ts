@@ -2,7 +2,7 @@
  * End a live call — the one path for every End control (the call view's End
  * and the docked bar's End, #220).
  *
- * Order per §B2: stop this session's phone audio WITHOUT phone_done, clear the
+ * Order per §B2: stop any phone audio WITHOUT phone_done, clear the
  * live state, then tell the daemon. phone_done before set_live off would
  * release the grant window early and let one more clip bill (#147). One live
  * transition at a time per session: a second tap while one is in flight is
