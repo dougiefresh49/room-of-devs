@@ -9,15 +9,19 @@
  * The turn's last completed agent message is the final, which the provider
  * turn watcher queues (t3-provider-turns.ts) by the same rule; a tool call,
  * or a message that failed or never completed, does not prove the held one
- * wasn't last, so neither releases it. A held message from an earlier turn
- * is dropped, never spoken.
+ * wasn't last, so neither releases it. A held message from an earlier turn,
+ * or one the watcher already queued as a final (a turn that paused and then
+ * carried on), is dropped, never spoken.
  */
 import { log } from "./logger.js";
 import { clearLiveSession, updateLiveEntry, type LiveMap } from "./live-mode.js";
 import { providerRowFor, providerThreadIdOf } from "./t3-provider.js";
+import { providerFinalOrdinal } from "./t3-provider-turns.js";
 import { t3TurnItemsAfter, type T3LiveItem } from "./t3-thread-state.js";
 
 const SILENCE_AUTO_OFF_MS = 30 * 60 * 1000;
+/** A message still "running" this long after the thread stopped is stuck. */
+const STUCK_RUNNING_MS = 60_000;
 const MAX_TEXT = 20_000;
 /** Items read per tick; the next tick carries on from the cursor. */
 const BATCH = 200;
@@ -37,7 +41,7 @@ interface ProviderTailer {
   threadId: string;
   /** Ordinal of the last item handled. */
   cursor: number;
-  held: { text: string; turn: number } | null;
+  held: { text: string; turn: number; ordinal: number } | null;
   toolCount: number;
   lastGrowthAt: number;
   lastLabel: string | null;
@@ -91,9 +95,14 @@ function drain(
   if (!items || items.length === 0) return;
   const startCursor = t.cursor;
   for (const item of items) {
-    // A message still streaming isn't done: pick it up again next tick. Once
-    // the thread has stopped it never will be, so step past it.
-    if (item.status === "running" && item.type === "assistant_message" && active) break;
+    // A message still streaming isn't done: pick it up again next tick. One
+    // left running after the thread stopped never will be, so step past it,
+    // but only once it is old: the 5s poll can still say "stopped" just
+    // after a new prompt.
+    if (item.status === "running" && item.type === "assistant_message") {
+      const age = Date.now() - (Date.parse(item.at ?? "") || Date.now());
+      if (active || age < STUCK_RUNNING_MS) break;
+    }
     const turn = turnOf(item.ordinal);
     // A held message from an earlier turn was that turn's final.
     if (t.held && t.held.turn !== turn) t.held = null;
@@ -111,8 +120,12 @@ function drain(
       item.text.trim()
     ) {
       updateLiveEntry(sessionId, { lastEmitAt: new Date().toISOString() });
-      if (t.held) emit(sessionId, t.held.text, title);
-      t.held = { text: item.text.trim(), turn };
+      // A paused turn can have had its held message queued as the final
+      // already (the watcher saw the thread stop); that one never speaks here.
+      if (t.held && t.held.ordinal > providerFinalOrdinal(t.threadId)) {
+        emit(sessionId, t.held.text, title);
+      }
+      t.held = { text: item.text.trim(), turn, ordinal: item.ordinal };
     } else if (item.type === "reasoning") {
       recordActivity(sessionId, t, "thinking…");
     } else if (TOOL_TYPES.has(item.type)) {

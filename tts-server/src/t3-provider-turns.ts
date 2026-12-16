@@ -71,6 +71,12 @@ function saveSeen(map: Map<string, Seen>): void {
   }
 }
 
+/** Ordinal of the newest agent message the watcher has queued (or seeded
+ *  past) for a thread; live mode never speaks one at or below it. */
+export function providerFinalOrdinal(threadId: string): number {
+  return loadSeen().get(threadId)?.agentOrdinal ?? 0;
+}
+
 /** True when live mode's last spoken intermediate for the session is this text. */
 function spokenLive(shortSession: string, text: string): boolean {
   try {
