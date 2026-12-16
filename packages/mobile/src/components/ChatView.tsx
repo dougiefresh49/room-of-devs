@@ -15,10 +15,10 @@ import type { AgentView } from "@room/protocol";
 import { SummaryText } from "@room/ui";
 import type { LiveTransition, PendingReply } from "../convo-state.js";
 import type { ReplayEntry, ThreadItem } from "../api.js";
-import { findReplayForFinal, isOwnerTurn } from "../thread.js";
+import { findReplayForFinal, groupTurns, isOwnerTurn } from "../thread.js";
 import { IconArrowLeft, IconChevron, IconSpeaker, IconSpeakerOff } from "../icons.js";
 import { Avatar } from "./Avatar.js";
-import { ThreadBubble, type BubblePlayAction } from "./ThreadBubble.js";
+import { ThreadBubble, TurnGroup, type BubblePlayAction } from "./ThreadBubble.js";
 import { PlaybackStrip } from "./PlaybackStrip.js";
 import { isReplyComposerEligible } from "../agent-ext.js";
 import { Composer } from "./Composer.js";
@@ -135,6 +135,27 @@ export function ChatView({
     return out;
   }, [items, ackAts, pendingReplies]);
 
+  // Finished turns collapse into one "Worked for …" row (#217). The last turn
+  // stays expanded while the agent works (/thread marks the trailing agent
+  // message final even mid-turn). `speaking` keeps the previous answer: a
+  // live clip mid-turn follows `working`, a played final or replay follows a
+  // finished turn, and the state alone can't tell those apart. Opened mid-
+  // speech, it guesses from live mode: only live plays clips mid-turn.
+  const turnOpenRef = useRef(agent.state !== "speaking" || (liveOn && !liveMuted));
+  if (working) turnOpenRef.current = true;
+  else if (agent.state === "idle" || agent.state === "hand_raised") turnOpenRef.current = false;
+  const turnOpen = turnOpenRef.current;
+  const blocks = useMemo(
+    () =>
+      groupTurns(
+        rows,
+        (r) => (r.kind === "msg" ? r.item : null),
+        (r) => r.kind === "pending" || (r.kind === "msg" && isOwnerTurn(r.item)),
+        turnOpen,
+      ),
+    [rows, turnOpen],
+  );
+
   // Which play affordance an agent FINAL bubble gets (owner 2026-08-15): the
   // newest final while the update is still queued → grant it; anything with a
   // saved clip → free replay; other finals → billable on-demand synthesis.
@@ -145,11 +166,13 @@ export function ChatView({
     }
     return null;
   }, [items]);
-  const playActionFor = (item: ThreadItem): BubblePlayAction | null => {
-    if (item.role === "thinking") {
-      // Read-aloud for an expanded thinking row: free replay when a clip of
-      // it exists, else on-demand synthesis (billable, same as older finals).
-      const replay = findReplayForFinal(replayAll, agent.sessionId, item.text);
+  // `step`: an intermediate agent message inside a collapsed turn (#217) gets
+  // the same read-aloud as a thinking row.
+  const playActionFor = (item: ThreadItem, step = false): BubblePlayAction | null => {
+    if (item.role === "thinking" || (step && item.role === "agent" && !item.final)) {
+      // Read-aloud for a step: free replay when a clip of it exists, else
+      // on-demand synthesis (billable, same as older finals).
+      const replay = findReplayForFinal(replayAll, agent.sessionId, item.text, true);
       return replay ? { kind: "replay", entry: replay } : { kind: "generate", text: item.text };
     }
     if (item.role !== "agent" || !item.final) return null;
@@ -158,6 +181,33 @@ export function ChatView({
     if (replay) return { kind: "replay", entry: replay };
     return { kind: "generate", text: item.text };
   };
+
+  const renderRow = (row: Row, step = false) =>
+    row.kind === "ack" ? (
+      <div
+        key={`ack-${row.key}`}
+        className="self-center rounded-full bg-surface px-3 py-1 text-[11px] font-medium text-fg-muted"
+      >
+        🔊 acknowledged
+      </div>
+    ) : row.kind === "pending" ? (
+      <div
+        key={`pending-${row.at}`}
+        className="max-w-[92%] self-end break-words rounded-2xl rounded-br-md border border-line bg-surface-strong px-3.5 py-2.5 text-[14px] leading-relaxed text-fg opacity-75"
+      >
+        <SummaryText text={row.text} linkPolicy="inert" className="cv-md" />
+        <div className="mt-0.5 text-right text-[10px] font-medium text-fg-muted">sending…</div>
+      </div>
+    ) : (
+      <ThreadBubble
+        key={`msg-${row.at}-${row.item.role}-${row.item.text.slice(0, 24)}`}
+        item={row.item}
+        play={playActionFor(row.item, step)}
+        onPlayReplay={onPlay}
+        onGrant={onGrant}
+        onSpeakText={onSpeakText}
+      />
+    );
 
   // Anchor to the bottom after any content change — but ONLY when the user was
   // already at/near the bottom (captured before this layout by onScroll). Runs
@@ -299,33 +349,13 @@ export function ChatView({
         {rows.length === 0 ? (
           <p className="py-8 text-center text-sm text-fg-muted">No messages yet</p>
         ) : (
-          rows.map((row) =>
-            row.kind === "ack" ? (
-              <div
-                key={`ack-${row.key}`}
-                className="self-center rounded-full bg-surface px-3 py-1 text-[11px] font-medium text-fg-muted"
-              >
-                🔊 acknowledged
-              </div>
-            ) : row.kind === "pending" ? (
-              <div
-                key={`pending-${row.at}`}
-                className="max-w-[92%] self-end break-words rounded-2xl rounded-br-md border border-line bg-surface-strong px-3.5 py-2.5 text-[14px] leading-relaxed text-fg opacity-75"
-              >
-                <SummaryText text={row.text} linkPolicy="inert" className="cv-md" />
-                <div className="mt-0.5 text-right text-[10px] font-medium text-fg-muted">
-                  sending…
-                </div>
-              </div>
+          blocks.map((b) =>
+            b.kind === "row" ? (
+              renderRow(b.row)
             ) : (
-              <ThreadBubble
-                key={`msg-${row.at}-${row.item.role}-${row.item.text.slice(0, 24)}`}
-                item={row.item}
-                play={playActionFor(row.item)}
-                onPlayReplay={onPlay}
-                onGrant={onGrant}
-                onSpeakText={onSpeakText}
-              />
+              <TurnGroup key={`turn-${b.key}`} label={b.label}>
+                {b.steps.map((r) => renderRow(r, true))}
+              </TurnGroup>
             ),
           )
         )}

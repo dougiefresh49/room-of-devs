@@ -53,58 +53,89 @@ function fmtElapsed(startedAt: number | null, now: number): string {
   return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
 }
 
-/** Marker on the history entry the open sheet owns. */
+/** Marker on the history entries the open sheet owns: 1 = chat, 2 = call view. */
 const HISTORY_KEY = "roomConvo";
+/** The depth of the entry beneath a pushed one. */
+const PREV_KEY = "roomConvoPrev";
+const DOC_KEY = "roomConvoDoc";
+const DOC_ID = Math.random().toString(36).slice(2);
 
-function ownsHistoryTop(): boolean {
+function historyRecord(): Record<string, unknown> {
   const st: unknown = window.history.state;
-  return !!st && typeof st === "object" && (st as Record<string, unknown>)[HISTORY_KEY] === true;
+  return st && typeof st === "object" ? (st as Record<string, unknown>) : {};
 }
 
-function pushOwnedEntry(): void {
-  window.history.pushState({ ...(window.history.state ?? {}), [HISTORY_KEY]: true }, "");
-  backNav.pushedHere = true;
+function depthOf(st: Record<string, unknown>): number {
+  const d = st[HISTORY_KEY];
+  return typeof d === "number" ? d : d === true ? 1 : 0;
 }
 
 /**
- * Browser back (Android's edge swipe, the back button) closes the sheet
- * instead of leaving the app: opening pushes one same-URL history entry, and
- * popping it runs `onBack` (the call view steps back to the chat and keeps
- * the sheet's entry; the chat closes the sheet). Closing any other way pops that entry, so the
- * stack never grows. history.back() is async, so `backPending` covers a close
- * and reopen inside that gap: the stray popstate is swallowed and the reopened
- * sheet gets its entry back.
+ * Browser back (Android's edge swipe, the back button) steps back through the
+ * sheet instead of leaving the app. The sheet keeps a same-URL history entry
+ * per level it was opened to: the chat, and the call view on top of it. An
+ * entry is pushed only when the depth rises, which follows a tap (opening the
+ * sheet, Go live, the Call pill), and one tap pushes at most one entry (#218:
+ * a push without user activation, as from a popstate handler, makes Chrome
+ * mark the entry below as skippable, so the next back left the app). Opening
+ * a live card straight into the call view therefore pushes one entry, and
+ * back from there closes the sheet. Back pops a level and `onBack` follows it
+ * without pushing. Leaving a level any other way pops its entry, or rewrites
+ * it when the level below was never pushed, so the stack never grows.
+ * history.back() is async; `pending` swallows its popstate and re-syncs.
  */
-const backNav = { open: false, backPending: false, pushedHere: false, onBack: () => {} };
-if (typeof window !== "undefined") {
-  window.addEventListener("popstate", () => {
-    if (backNav.backPending) {
-      backNav.backPending = false;
-      if (backNav.open && !ownsHistoryTop()) pushOwnedEntry();
+const backNav = { depth: 0, pending: false, onBack: (_depth: number) => {} };
+
+function syncHistory(): void {
+  if (backNav.pending) return;
+  const st = historyRecord();
+  const cur = depthOf(st);
+  if (backNav.depth > cur) {
+    window.history.pushState(
+      { ...st, [HISTORY_KEY]: backNav.depth, [PREV_KEY]: cur, [DOC_KEY]: DOC_ID },
+      "",
+    );
+  } else if (backNav.depth < cur) {
+    const ours = st[DOC_KEY] === DOC_ID;
+    const prev = typeof st[PREV_KEY] === "number" ? (st[PREV_KEY] as number) : 0;
+    if (ours && prev >= backNav.depth) {
+      backNav.pending = true;
+      window.history.back();
       return;
     }
-    if (backNav.open && !ownsHistoryTop()) backNav.onBack();
+    // The level below was never pushed, or the marker is left over from
+    // before a reload (going back could load the old document): rewrite it.
+    const { [HISTORY_KEY]: _d, [PREV_KEY]: _p, [DOC_KEY]: _i, ...rest } = st;
+    window.history.replaceState(
+      backNav.depth === 0
+        ? rest
+        : ours
+          ? { ...st, [HISTORY_KEY]: backNav.depth }
+          : { ...rest, [HISTORY_KEY]: backNav.depth },
+      "",
+    );
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("popstate", () => {
+    if (backNav.pending) {
+      backNav.pending = false;
+      syncHistory();
+      return;
+    }
+    const cur = depthOf(historyRecord());
+    if (cur < backNav.depth) backNav.onBack(cur);
   });
 }
 
-function useBackCloses(open: boolean, onBack: () => void): void {
+/** `depth`: 0 closed, 1 chat, 2 call view. `onBack(depth)` gets the level back landed on. */
+function useBackCloses(depth: number, onBack: (depth: number) => void): void {
   backNav.onBack = onBack;
   useEffect(() => {
-    backNav.open = open;
-    if (open) {
-      if (!backNav.backPending && !ownsHistoryTop()) pushOwnedEntry();
-    } else if (!backNav.backPending && ownsHistoryTop()) {
-      if (backNav.pushedHere) {
-        backNav.backPending = true;
-        window.history.back();
-      } else {
-        // Left over from before a reload: going back could load the old
-        // document, so only drop the marker.
-        const { [HISTORY_KEY]: _owned, ...rest } = window.history.state as Record<string, unknown>;
-        window.history.replaceState(rest, "");
-      }
-    }
-  }, [open]);
+    backNav.depth = depth;
+    syncHistory();
+  }, [depth]);
 }
 
 /** The visible viewport (bug 5): tracks the software keyboard so the sheet —
@@ -164,8 +195,9 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
   // effects run first, so Radix has already moved focus into the sheet).
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   // Kept in a ref so the back handler always sees the current session's state.
-  const backRef = useRef<() => void>(() => convo.close());
-  useBackCloses(!!sessionId && !!agent, () => backRef.current());
+  const backRef = useRef<(depth: number) => void>(() => convo.close());
+  const sheetDepth = !sessionId || !agent ? 0 : state.callView && agent.site !== true ? 2 : 1;
+  useBackCloses(sheetDepth, (depth) => backRef.current(depth));
 
   if (!sessionId || !agent) return null;
 
@@ -338,13 +370,9 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
   };
   // Back from the call view returns to the chat (owner O2 on #216); back from
   // the chat closes the sheet.
-  backRef.current = () => {
-    if (callView) {
-      convo.setCallView(false);
-      pushOwnedEntry();
-    } else {
-      closeSheet();
-    }
+  backRef.current = (depth) => {
+    if (depth >= 1 && callView) convo.setCallView(false);
+    else closeSheet();
   };
 
   const handleSend = async (text: string): Promise<boolean> => {
