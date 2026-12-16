@@ -503,7 +503,13 @@ function pollProviderThreads(): void {
   const rows = pollProviderRows();
   if (!rows) return;
   try {
-    watchProviderTurns(rows);
+    // A thread that switched over from Claude while its Claude card is still
+    // up shows that card instead (#192), so it raises no hand of its own.
+    watchProviderTurns(
+      rows.filter(
+        (t) => !(t.claudeSids ?? []).some((sid) => existsSync(join(STATE_DIR, `${sid}.json`))),
+      ),
+    );
   } catch (err: any) {
     log("state-watch", `provider turn watch failed: ${err?.message ?? err}`);
   }

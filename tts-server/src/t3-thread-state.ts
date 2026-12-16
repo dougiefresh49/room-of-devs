@@ -464,6 +464,9 @@ export interface T3TurnHead {
   agentOrdinal: number;
   /** That message's text (capped), "" when none. */
   agentText: string;
+  /** Messages or reasoning in the newest turn T3 still marks running. Tools
+   *  and todo lists are left out: T3 leaves some of those running for good. */
+  running: number;
 }
 
 /**
@@ -486,10 +489,14 @@ heads AS (
       AND (COALESCE(json_extract(payload_json,'$.createdBy'), 'user') = 'user'
         OR json_extract(payload_json,'$.creationSource') = 'mcp')) AS owner,
     (SELECT MAX(ordinal) FROM ${T} WHERE thread_id = tid AND type = 'assistant_message'
-      AND status = 'completed') AS agent
+      AND status = 'completed') AS agent,
+    (SELECT COUNT(*) FROM ${T} WHERE thread_id = tid AND status = 'running'
+      AND type IN ('assistant_message','reasoning')
+      AND ordinal >= (SELECT MAX(ordinal) / 1000000 * 1000000 FROM ${T} WHERE thread_id = tid)) AS running
   FROM ids
 )
 SELECT json_object('threadId', tid, 'ownerOrdinal', COALESCE(owner, 0), 'agentOrdinal', COALESCE(agent, 0),
+  'running', running,
   'agentText', COALESCE((SELECT substr(json_extract(payload_json,'$.text'), 1, ${chars}) FROM ${T}
     WHERE thread_id = tid AND ordinal = agent AND type = 'assistant_message' LIMIT 1), ''))
 FROM heads;`;
@@ -502,6 +509,7 @@ FROM heads;`;
         ownerOrdinal: Number(row.ownerOrdinal) || 0,
         agentOrdinal: Number(row.agentOrdinal) || 0,
         agentText: typeof row.agentText === "string" ? row.agentText : "",
+        running: Number(row.running) || 0,
       });
     } catch {
       /* skip malformed row */
@@ -583,13 +591,14 @@ export interface T3ProviderThread {
 /**
  * Every top-level T3 thread on a non-Claude provider that the owner hasn't
  * settled, archived or deleted. Claude threads get their cards from hooks;
- * these fire none, so the room reads them straight from T3's store as
- * display cards. Empty without a v2 store; null when the read fails, so the
- * caller keeps what it had instead of dropping every card.
+ * these fire none, so the room reads them straight from T3's store. Null
+ * without a v2 store or when the read fails, so the caller keeps what it had
+ * instead of dropping (or reaping) every card.
  */
 export function t3ProviderThreads(): T3ProviderThread[] | null {
   const store = t3Store();
-  if (!store || store.cte !== V2_CTE) return [];
+  // No v2 store reads as a failed read, never as "every thread is gone".
+  if (!store || store.cte !== V2_CTE) return null;
   const sql = `SELECT json_object('threadId', th.thread_id, 'title', th.title, 'driver', p.driver,
   'active', json(CASE WHEN json_extract(p.payload_json,'$.status') IN ('active','running') THEN 'true' ELSE 'false' END),
   'updatedAt', th.updated_at, 'project', pr.title, 'root', pr.workspace_root,

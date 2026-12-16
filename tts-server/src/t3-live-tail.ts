@@ -4,11 +4,13 @@
  * owns the reconcile loop and the queue write (mute, length, dedup and
  * live-muted gates); index.ts applies every playback gate to the queue file.
  *
- * Hold-one, stricter than the transcript tailer: an agent message speaks
- * only once a NEWER completed agent message in the same turn exists. The
- * turn's last agent message is the final, which the provider turn watcher
- * queues (t3-provider-turns.ts); a tool call after a message does not prove
- * the message wasn't last, so it doesn't release it here.
+ * Hold-one, stricter than the transcript tailer: a completed agent message
+ * speaks only once a NEWER completed agent message in the same turn exists.
+ * The turn's last completed agent message is the final, which the provider
+ * turn watcher queues (t3-provider-turns.ts) by the same rule; a tool call,
+ * or a message that failed or never completed, does not prove the held one
+ * wasn't last, so neither releases it. A held message from an earlier turn
+ * is dropped, never spoken.
  */
 import { log } from "./logger.js";
 import { clearLiveSession, updateLiveEntry, type LiveMap } from "./live-mode.js";
@@ -78,13 +80,20 @@ function start(sessionId: string, threadId: string): ProviderTailer | null {
   return t;
 }
 
-function drain(sessionId: string, t: ProviderTailer, title: string, emit: LiveEmit): void {
+function drain(
+  sessionId: string,
+  t: ProviderTailer,
+  title: string,
+  active: boolean,
+  emit: LiveEmit,
+): void {
   const items = t3TurnItemsAfter(t.threadId, t.cursor, MAX_TEXT, BATCH);
   if (!items || items.length === 0) return;
-  t.lastGrowthAt = Date.now();
+  const startCursor = t.cursor;
   for (const item of items) {
-    // A message still streaming isn't done: pick it up again next tick.
-    if (item.status === "running" && item.type === "assistant_message") break;
+    // A message still streaming isn't done: pick it up again next tick. Once
+    // the thread has stopped it never will be, so step past it.
+    if (item.status === "running" && item.type === "assistant_message" && active) break;
     const turn = turnOf(item.ordinal);
     // A held message from an earlier turn was that turn's final.
     if (t.held && t.held.turn !== turn) t.held = null;
@@ -96,34 +105,33 @@ function drain(sessionId: string, t: ProviderTailer, title: string, emit: LiveEm
         turnStartedAt: item.at ?? new Date().toISOString(),
         lastActivity: null,
       });
-    } else if (item.type === "assistant_message" && item.text.trim()) {
+    } else if (
+      item.type === "assistant_message" &&
+      item.status === "completed" &&
+      item.text.trim()
+    ) {
       updateLiveEntry(sessionId, { lastEmitAt: new Date().toISOString() });
       if (t.held) emit(sessionId, t.held.text, title);
       t.held = { text: item.text.trim(), turn };
     } else if (item.type === "reasoning") {
       recordActivity(sessionId, t, "thinking…");
     } else if (TOOL_TYPES.has(item.type)) {
-      if (item.status === "running") {
-        recordActivity(sessionId, t, item.label || item.type);
-        break; // count it once, when it settles
-      }
+      // Counted when first seen; T3 leaves some tools running for good, so
+      // waiting for them to settle could stall the tailer.
       t.toolCount++;
       updateLiveEntry(sessionId, { toolCount: t.toolCount });
       recordActivity(sessionId, t, item.label || item.type);
     }
     t.cursor = item.ordinal;
   }
+  // Only real progress holds off the 30-minute auto-off.
+  if (t.cursor !== startCursor) t.lastGrowthAt = Date.now();
 }
 
 /**
  * One reconcile beat for provider sessions, called from live-tail.ts's loop.
- * `state` reads a session's card state ("hand_raised" drops the held text).
  */
-export function reconcileProviderLive(
-  live: LiveMap,
-  state: (sessionId: string) => string | null,
-  emit: LiveEmit,
-): void {
+export function reconcileProviderLive(live: LiveMap, emit: LiveEmit): void {
   for (const [sessionId, entry] of Object.entries(live)) {
     const threadId = providerThreadIdOf(sessionId);
     if (!entry?.on || !threadId || tailers.has(sessionId)) continue;
@@ -141,9 +149,7 @@ export function reconcileProviderLive(
       clearLiveSession(sessionId);
       continue;
     }
-    drain(sessionId, t, row.title || "T3 thread", emit);
-    // The turn finished: the held text is its final, queued by the watcher.
-    if (state(sessionId) === "hand_raised" || !row.active) t.held = null;
+    drain(sessionId, t, row.title || "T3 thread", row.active, emit);
     if (Date.now() - t.lastGrowthAt > SILENCE_AUTO_OFF_MS) {
       log("live", `30 min silence — auto-ending live for ${sessionId.slice(0, 12)}`);
       tailers.delete(sessionId);

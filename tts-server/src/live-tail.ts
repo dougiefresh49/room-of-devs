@@ -333,7 +333,7 @@ function reconcile(): void {
     if (!entry?.on || isSiteSessionId(sessionId) || isProviderSession(sessionId)) continue;
     if (!tailers.has(sessionId)) startTailer(sessionId);
   }
-  reconcileProviderLive(live, sessionStateOf, enqueueIntermediate);
+  reconcileProviderLive(live, enqueueIntermediate);
   for (const sessionId of [...tailers.keys()]) {
     const t = tailers.get(sessionId)!;
     if (!live[sessionId]?.on) {

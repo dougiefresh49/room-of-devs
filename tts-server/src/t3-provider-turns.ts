@@ -9,14 +9,20 @@
  *   message is queued and the hand raised (Stop: ingest.ts), through the same
  *   dedup claim, supersede, mute check and queue file.
  *
- * The first sight of a thread (daemon boot, a new card) only seeds, so
- * history never speaks. Delegated child runs stay silent: their parent
- * reports them, as with Claude subagents. Credit: one queue item per
- * finished turn at most, and the turn dedup hash (shared with live mode's
- * hold-one rule) refuses a text already queued for the session.
+ * Where each thread stands is kept in t3_provider_turns.json, so a turn that
+ * finishes while the daemon is down still speaks after boot (a Claude Stop
+ * hook queues without the daemon too). A thread seen for the first time only
+ * seeds, so history never speaks. Delegated child runs stay silent: their
+ * parent reports them, as with Claude subagents.
+ *
+ * Credit: one queue item per finished turn at most. The position advances
+ * before the queue write; the turn dedup hash refuses a text already queued
+ * as a final; and a text the live tailer already spoke (its last live hash)
+ * is never queued again as the final.
  */
 import { spawn } from "child_process";
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "fs";
+import { createHash } from "crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
 import { join } from "path";
 import { QUEUE_DIR, TTS_DIR, loadMutedSessions } from "./config.js";
 import { log } from "./logger.js";
@@ -36,16 +42,63 @@ interface Seen {
   agentOrdinal: number;
 }
 
-const seen = new Map<string, Seen>();
+const SEEN_PATH = join(TTS_DIR, "t3_provider_turns.json");
+let seen: Map<string, Seen> | null = null;
+
+function loadSeen(): Map<string, Seen> {
+  if (seen) return seen;
+  seen = new Map();
+  try {
+    if (existsSync(SEEN_PATH)) {
+      const raw = JSON.parse(readFileSync(SEEN_PATH, "utf-8")) as Record<string, Seen>;
+      for (const [id, s] of Object.entries(raw)) {
+        if (Number.isFinite(s?.ownerOrdinal) && Number.isFinite(s?.agentOrdinal)) seen.set(id, s);
+      }
+    }
+  } catch (err: any) {
+    log("t3-turns", `t3_provider_turns.json unreadable, reseeding: ${err?.message ?? err}`);
+  }
+  return seen;
+}
+
+function saveSeen(map: Map<string, Seen>): void {
+  try {
+    const tmp = `${SEEN_PATH}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(Object.fromEntries(map)));
+    renameSync(tmp, SEEN_PATH);
+  } catch (err: any) {
+    log("t3-turns", `t3_provider_turns.json write failed: ${err?.message ?? err}`);
+  }
+}
+
+/** True when live mode's last spoken intermediate for the session is this text. */
+function spokenLive(shortSession: string, text: string): boolean {
+  try {
+    const p = join(TTS_DIR, `.last_live_hash_${shortSession}`);
+    if (!existsSync(p)) return false;
+    return readFileSync(p, "utf-8").trim() === createHash("md5").update(text).digest("hex");
+  } catch {
+    return false;
+  }
+}
 
 const turnOf = (ordinal: number): number => Math.floor(ordinal / 1_000_000);
 
+/** `rows` are the threads with a visible provider card (see state-watch). */
 export function watchProviderTurns(rows: T3ProviderThread[]): void {
+  const seen = loadSeen();
+  let dirty = false;
   const live = rows.filter((r) => !r.delegated);
   for (const id of [...seen.keys()]) {
-    if (!live.some((r) => r.threadId === id)) seen.delete(id);
+    if (!live.some((r) => r.threadId === id)) {
+      seen.delete(id);
+      dirty = true;
+    }
   }
-  if (live.length === 0) return;
+  if (live.length === 0) {
+    if (dirty) saveSeen(seen);
+    return;
+  }
   const heads = t3TurnHeads(
     live.map((r) => r.threadId),
     MAX_TURN_TEXT,
@@ -57,33 +110,44 @@ export function watchProviderTurns(rows: T3ProviderThread[]): void {
     const prev = seen.get(row.threadId);
     if (!prev) {
       seen.set(row.threadId, { ownerOrdinal: head.ownerOrdinal, agentOrdinal: head.agentOrdinal });
+      dirty = true;
       continue;
     }
     const sessionId = providerCardId(row.threadId);
     const name = row.title || row.threadId.slice(0, 12);
     if (head.ownerOrdinal > prev.ownerOrdinal) {
       prev.ownerOrdinal = head.ownerOrdinal;
+      dirty = true;
       // A new prompt supersedes the update waiting for a grant.
       const purged = purgeSessionQueue(sessionId);
       if (purged) log("t3-turns", `Prompt on ${sessionId.slice(0, 12)}: purged ${purged} queued`);
       setSessionState(sessionId, "working", { name });
     }
-    // The turn's final: T3 says the thread stopped, and its newest agent
-    // message belongs to the newest owner turn (or later).
+    // The turn's final: T3 says the thread stopped, nothing in its newest
+    // turn is still streaming, and its newest completed agent message belongs
+    // to the newest owner turn (or later).
     if (
       !row.active &&
+      head.running === 0 &&
       head.agentOrdinal > prev.agentOrdinal &&
       turnOf(head.agentOrdinal) >= turnOf(head.ownerOrdinal)
     ) {
       prev.agentOrdinal = head.agentOrdinal;
+      saveSeen(seen);
+      dirty = false;
       queueFinal(sessionId, name, head.agentText.trim());
     }
   }
+  if (dirty) saveSeen(seen);
 }
 
 function queueFinal(sessionId: string, title: string, text: string): void {
   const shortSession = sessionId.slice(0, 12);
   if (!text) return;
+  if (spokenLive(shortSession, text)) {
+    log("t3-turns", `Final for ${shortSession} already spoken live: skipping`);
+    return;
+  }
   if (isDuplicate(text, shortSession)) {
     log("t3-turns", `Duplicate final for ${shortSession}: skipping`);
     return;
