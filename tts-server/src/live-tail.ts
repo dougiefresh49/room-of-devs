@@ -23,6 +23,8 @@ import {
 } from "./live-mode.js";
 import { log } from "./logger.js";
 import { isSiteSessionId } from "./site-id.js";
+import { isProviderSession } from "./t3-provider.js";
+import { reconcileProviderLive, stopProviderTailers } from "./t3-live-tail.js";
 
 // Tails the Claude Code transcript .jsonl of every live-mode session and
 // enqueues intermediate assistant messages (source "live-cc") as they appear.
@@ -97,7 +99,7 @@ function writeFileAtomic(path: string, data: unknown): void {
   renameSync(tmp, path);
 }
 
-function enqueueIntermediate(sessionId: string, text: string): void {
+function enqueueIntermediate(sessionId: string, text: string, title?: string): void {
   if (loadMutedSessions().includes(sessionId)) return;
   if (text.trim().length < MIN_INTERMEDIATE_CHARS) return;
   if (isDuplicate(sessionId, text)) return;
@@ -116,7 +118,7 @@ function enqueueIntermediate(sessionId: string, text: string): void {
       generation_id: "",
       model: "claude-code",
       timestamp: String(epoch),
-      thread_title: lookupSessionName(sessionId) ?? "Claude Code",
+      thread_title: title ?? lookupSessionName(sessionId) ?? "Claude Code",
       spoken: false,
       source: "live-cc",
     };
@@ -327,9 +329,11 @@ function reconcile(): void {
   const live = loadLiveSessions();
   for (const [sessionId, entry] of Object.entries(live)) {
     // A site card's live is autoplay (index.ts); it has no transcript to tail.
-    if (!entry?.on || isSiteSessionId(sessionId)) continue;
+    // A provider thread's tailer reads T3's store (below).
+    if (!entry?.on || isSiteSessionId(sessionId) || isProviderSession(sessionId)) continue;
     if (!tailers.has(sessionId)) startTailer(sessionId);
   }
+  reconcileProviderLive(live, sessionStateOf, enqueueIntermediate);
   for (const sessionId of [...tailers.keys()]) {
     const t = tailers.get(sessionId)!;
     if (!live[sessionId]?.on) {
@@ -382,6 +386,7 @@ export function stopLiveTail(): void {
   }
   unwatchFile(LIVE_SESSIONS_PATH);
   for (const sessionId of [...tailers.keys()]) stopTailer(sessionId);
+  stopProviderTailers();
 }
 
 // Dev entry: `tsx src/live-tail.ts once <transcript.jsonl>` — parse a full

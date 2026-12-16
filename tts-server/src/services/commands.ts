@@ -66,7 +66,13 @@ import {
   markPendingPhoneAck,
   clearPendingPhoneAck,
 } from "../live-mode.js";
-import { sendT3Reply, t3ReplyProvisioned, type T3ReplyFailureCode } from "../t3-reply.js";
+import {
+  sendT3Reply,
+  sendT3ReplyToThread,
+  t3ReplyProvisioned,
+  type T3ReplyFailureCode,
+} from "../t3-reply.js";
+import { isProviderSession, providerThreadIdOf } from "../t3-provider.js";
 import {
   parseCommand,
   isKnownCommandType,
@@ -806,6 +812,16 @@ export async function handleReplyAction(raw: unknown): Promise<{ status: ReplySt
 
   if (isTeamSession(msg.sessionId)) return injectTeamReply(msg);
 
+  // A provider thread (#224) fires no prompt hook, so nothing would consume a
+  // phone-ack marker, and writing the shared one could strand a Claude SDK
+  // reply's. The turn watcher marks the card working when T3 shows the prompt.
+  const providerThread = providerThreadIdOf(msg.sessionId);
+  if (providerThread) {
+    if (!t3ReplyProvisioned()) return { status: "not_provisioned" };
+    const result = await sendT3ReplyToThread(providerThread, msg.text);
+    return { status: result.ok ? "ok" : result.code };
+  }
+
   if (isSdkCard(msg.sessionId) && t3ReplyProvisioned()) {
     // Same credit guard as tmux inject: the turn's UserPromptSubmit must
     // consume a cached phone ack instead of spending Gemini + ElevenLabs. T3
@@ -975,7 +991,12 @@ export function dispatch(msg: PanelMessage): void {
       // site card (#204) live is autoplay of each new message to the phone.
       if (
         msg.on &&
-        !(isTeamSession(msg.sessionId) || isSdkCard(msg.sessionId) || isSiteCard(msg.sessionId))
+        !(
+          isTeamSession(msg.sessionId) ||
+          isSdkCard(msg.sessionId) ||
+          isSiteCard(msg.sessionId) ||
+          isProviderSession(msg.sessionId)
+        )
       ) {
         emitNotice("Live mode needs a team, T3 or site card");
         return;

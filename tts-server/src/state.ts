@@ -28,6 +28,7 @@ import { loadTeamMap, writeTeamMap, tmuxForSession } from "./team-map.js";
 import { clearLiveSession, isLiveSession } from "./live-mode.js";
 import { isSiteSessionId } from "./site-id.js";
 import { t3DoneSessionIds, t3UnsettledSessions } from "./t3-thread-state.js";
+import { isProviderSession } from "./t3-provider.js";
 
 // Room state for a single Claude Code session. One JSON file per session at
 // STATE_DIR/<sessionId>.json — separate-process writers (Stop-hook ingest,
@@ -352,6 +353,8 @@ export function seedStateOnStartup(): void {
         // with a queued item stays for the reaper to decide, so the item isn't
         // swept as an orphan at boot (#102).
         if (unsettled?.has(sid)) continue;
+        // Provider thread cards (#224) are the reaper's call, once T3 is read.
+        if (isProviderSession(sid)) continue;
         const age = sessionStateAgeMs(sid);
         if (siteCardKept(sid, age)) continue;
         if (isSdkCard(sid) && age != null && age < SDK_CARD_TTL_MS) continue;

@@ -444,10 +444,28 @@ async function sendAttempt(
 }
 
 /** Send one user turn into the T3 thread. Never throws or exposes response text. */
-export async function sendT3Reply(
+/** Reply into a Claude SDK card's T3 thread, resolved from its session id. */
+export function sendT3Reply(
   claudeSessionId: string,
   text: string,
   attachments: readonly T3ReplyAttachment[] = [],
+): Promise<T3ReplyResult> {
+  return sendT3ReplyTo(() => t3ThreadIdForSession(claudeSessionId), text, attachments);
+}
+
+/** Reply into a T3 thread by id: a provider thread's card (#224). */
+export function sendT3ReplyToThread(
+  threadId: string,
+  text: string,
+  attachments: readonly T3ReplyAttachment[] = [],
+): Promise<T3ReplyResult> {
+  return sendT3ReplyTo(() => threadId, text, attachments);
+}
+
+async function sendT3ReplyTo(
+  resolveThread: () => string | null,
+  text: string,
+  attachments: readonly T3ReplyAttachment[],
 ): Promise<T3ReplyResult> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), TOTAL_TIMEOUT_MS);
@@ -469,7 +487,7 @@ export async function sendT3Reply(
     }
 
     // All of these fail BEFORE any dispatch request — never ambiguous.
-    const threadId = t3ThreadIdForSession(claudeSessionId);
+    const threadId = resolveThread();
     if (!threadId) return { ok: false, code: "thread_missing", ambiguous: false };
     const origin = readT3Origin();
     if (!origin) return { ok: false, code: "t3_unreachable", ambiguous: false };

@@ -28,7 +28,7 @@ export interface LiveEntry {
   lastEmitAt: string | null;
 }
 
-type LiveMap = Record<string, LiveEntry>;
+export type LiveMap = Record<string, LiveEntry>;
 
 function atomicWrite(path: string, data: unknown): void {
   const tmp = `${path}.tmp.${process.pid}`;

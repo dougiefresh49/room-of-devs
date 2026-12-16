@@ -392,50 +392,175 @@ ORDER BY created_at DESC, message_id DESC LIMIT 20;`;
   return null;
 }
 
-/** One message of a T3 thread, from T3's v2 message projection. */
-export interface T3ThreadMessage {
-  role: "user" | "assistant";
+/** One timeline row of a T3 thread, from T3's v2 turn-item projection. */
+export interface T3TurnItem {
+  type: "user_message" | "assistant_message" | "reasoning" | "error";
+  /** Message or reasoning text; the failure message for an error row. */
   text: string;
   at: string | null;
-  /** "user", or "agent" for text T3 or a tool wrote into the user role. */
+  /** Item status: "completed", "running" (still streaming), "failed". */
+  status: string | null;
+  /** user_message only: "user", or "agent" for text T3 or a tool wrote. */
   createdBy: string | null;
-  /** Where the message came from: web, mobile, mcp, server, provider. */
+  /** user_message only: web, mobile, mcp, server, provider. */
   source: string | null;
 }
 
 /**
- * The newest `limit` finished messages of a T3 thread, oldest first, each
- * text capped at `maxChars` in SQL so a long thread stays inside the read
- * buffer. Null when the store predates v2 or sqlite fails, and /thread
- * answers 404 (the phone then keeps whatever it last showed).
+ * A T3 thread's timeline (owner messages, reasoning, agent messages, provider
+ * errors) from the start of the `turns`-th newest owner turn, in T3's own
+ * order. Windowed by turns, not rows: Antigravity writes one agent message
+ * per step, so a row window showed less than one turn (#224). Texts are
+ * capped in SQL and rows at `maxRows` (newest kept) so the read stays inside
+ * its buffer. Null when the store predates v2 or sqlite fails.
  */
-export function t3ThreadMessages(
+export function t3TurnItems(
   threadId: string,
-  limit: number,
+  turns: number,
   maxChars: number,
-): T3ThreadMessage[] | null {
+  maxRows: number,
+): T3TurnItem[] | null {
   const store = t3Store();
   if (!store || store.cte !== V2_CTE) return null;
-  const sql = `SELECT json_object('role', role,
-  'text', substr(json_extract(payload_json,'$.text'), 1, ${Math.max(1, Math.floor(maxChars))}),
-  'at', created_at,
+  const tid = sqlStr(threadId);
+  const chars = Math.max(1, Math.floor(maxChars));
+  const sql = `WITH cut AS (
+  SELECT ordinal FROM orchestration_v2_projection_turn_items
+  WHERE thread_id = ${tid} AND type = 'user_message'
+    AND (COALESCE(json_extract(payload_json,'$.createdBy'), 'user') = 'user'
+      OR json_extract(payload_json,'$.creationSource') = 'mcp')
+  ORDER BY ordinal DESC LIMIT 1 OFFSET ${Math.max(0, Math.floor(turns) - 1)}
+)
+SELECT json_object('type', type,
+  'text', substr(COALESCE(json_extract(payload_json,'$.text'), json_extract(payload_json,'$.failure.message'), ''), 1, ${chars}),
+  'at', COALESCE(json_extract(payload_json,'$.startedAt'), updated_at),
+  'status', status,
   'createdBy', json_extract(payload_json,'$.createdBy'),
   'source', json_extract(payload_json,'$.creationSource'))
-FROM orchestration_v2_projection_messages
-WHERE thread_id = ${sqlStr(threadId)} AND role IN ('user','assistant') AND streaming = 0
-ORDER BY created_at DESC, message_id DESC LIMIT ${Math.max(0, Math.floor(limit))};`;
+FROM orchestration_v2_projection_turn_items
+WHERE thread_id = ${tid}
+  AND type IN ('user_message','assistant_message','reasoning','error')
+  AND ordinal >= COALESCE((SELECT ordinal FROM cut), 0)
+ORDER BY ordinal DESC LIMIT ${Math.max(1, Math.floor(maxRows))};`;
   const lines = queryT3(store.db, sql, [], 32 * 1024 * 1024);
   if (!lines) return null;
-  const out: T3ThreadMessage[] = [];
+  const out: T3TurnItem[] = [];
   for (const line of lines) {
     try {
-      const row = JSON.parse(line) as T3ThreadMessage;
+      const row = JSON.parse(line) as T3TurnItem;
       if (typeof row.text === "string" && row.text.trim()) out.push(row);
     } catch {
       /* skip malformed row */
     }
   }
   return out.reverse();
+}
+
+/** Where a T3 thread's newest turn stands, for the provider turn watcher (#224). */
+export interface T3TurnHead {
+  /** Ordinal of the newest owner message (turn * 1e6 + step), 0 when none. */
+  ownerOrdinal: number;
+  /** Ordinal of the newest completed agent message, 0 when none. */
+  agentOrdinal: number;
+  /** That message's text (capped), "" when none. */
+  agentText: string;
+}
+
+/**
+ * One batched read: each thread's newest owner message and newest completed
+ * agent message. Owner means the owner typed it (or a delegate brief over
+ * MCP), the same rule as t3TurnItems. Null when sqlite fails or the store
+ * predates v2, so the watcher skips the tick instead of reseeding.
+ */
+export function t3TurnHeads(threadIds: string[], maxChars: number): Map<string, T3TurnHead> | null {
+  const out = new Map<string, T3TurnHead>();
+  if (threadIds.length === 0) return out;
+  const store = t3Store();
+  if (!store || store.cte !== V2_CTE) return null;
+  const T = "orchestration_v2_projection_turn_items";
+  const chars = Math.max(1, Math.floor(maxChars));
+  const sql = `WITH ids(tid) AS (VALUES ${threadIds.map((id) => `(${sqlStr(id)})`).join(",")}),
+heads AS (
+  SELECT tid,
+    (SELECT MAX(ordinal) FROM ${T} WHERE thread_id = tid AND type = 'user_message'
+      AND (COALESCE(json_extract(payload_json,'$.createdBy'), 'user') = 'user'
+        OR json_extract(payload_json,'$.creationSource') = 'mcp')) AS owner,
+    (SELECT MAX(ordinal) FROM ${T} WHERE thread_id = tid AND type = 'assistant_message'
+      AND status = 'completed') AS agent
+  FROM ids
+)
+SELECT json_object('threadId', tid, 'ownerOrdinal', COALESCE(owner, 0), 'agentOrdinal', COALESCE(agent, 0),
+  'agentText', COALESCE((SELECT substr(json_extract(payload_json,'$.text'), 1, ${chars}) FROM ${T}
+    WHERE thread_id = tid AND ordinal = agent AND type = 'assistant_message' LIMIT 1), ''))
+FROM heads;`;
+  const lines = queryT3(store.db, sql, [], 8 * 1024 * 1024);
+  if (!lines) return null;
+  for (const line of lines) {
+    try {
+      const row = JSON.parse(line) as T3TurnHead & { threadId: string };
+      out.set(row.threadId, {
+        ownerOrdinal: Number(row.ownerOrdinal) || 0,
+        agentOrdinal: Number(row.agentOrdinal) || 0,
+        agentText: typeof row.agentText === "string" ? row.agentText : "",
+      });
+    } catch {
+      /* skip malformed row */
+    }
+  }
+  return out;
+}
+
+/** One turn item after a live tailer's cursor (#224). */
+export interface T3LiveItem {
+  ordinal: number;
+  type: string;
+  status: string;
+  /** Message or reasoning text, capped; "" for other items. */
+  text: string;
+  /** A tool's name or T3's title for it ("Ran command"); null otherwise. */
+  label: string | null;
+  createdBy: string | null;
+  source: string | null;
+  at: string | null;
+}
+
+/**
+ * Turn items newer than `afterOrdinal`, oldest first, at most `limit`. With
+ * `afterOrdinal` < 0 it returns only the newest item, so a new tailer can start
+ * from the end. Null when sqlite fails or the store predates v2.
+ */
+export function t3TurnItemsAfter(
+  threadId: string,
+  afterOrdinal: number,
+  maxChars: number,
+  limit: number,
+): T3LiveItem[] | null {
+  const store = t3Store();
+  if (!store || store.cte !== V2_CTE) return null;
+  const chars = Math.max(1, Math.floor(maxChars));
+  const where = afterOrdinal < 0 ? "" : `AND ordinal > ${Math.floor(afterOrdinal)}`;
+  const order = afterOrdinal < 0 ? "DESC LIMIT 1" : `ASC LIMIT ${Math.max(1, Math.floor(limit))}`;
+  const sql = `SELECT json_object('ordinal', ordinal, 'type', type, 'status', status,
+  'text', substr(COALESCE(json_extract(payload_json,'$.text'), ''), 1, ${chars}),
+  'label', COALESCE(json_extract(payload_json,'$.toolName'), json_extract(payload_json,'$.title')),
+  'createdBy', json_extract(payload_json,'$.createdBy'),
+  'source', json_extract(payload_json,'$.creationSource'),
+  'at', COALESCE(json_extract(payload_json,'$.startedAt'), updated_at))
+FROM orchestration_v2_projection_turn_items
+WHERE thread_id = ${sqlStr(threadId)} ${where}
+ORDER BY ordinal ${order};`;
+  const lines = queryT3(store.db, sql, [], 8 * 1024 * 1024);
+  if (!lines) return null;
+  const out: T3LiveItem[] = [];
+  for (const line of lines) {
+    try {
+      const row = JSON.parse(line) as T3LiveItem;
+      if (Number.isFinite(row.ordinal)) out.push(row);
+    } catch {
+      /* skip malformed row */
+    }
+  }
+  return out;
 }
 
 /** A T3 thread run by a provider other than Claude (codex, antigravity, cursor). */
@@ -451,6 +576,8 @@ export interface T3ProviderThread {
   root: string | null;
   /** Claude sessions this thread ran before a provider switch (#192). */
   claudeSids: string[];
+  /** A delegate_task child run: its parent reports it, so it stays silent (#224). */
+  delegated: boolean;
 }
 
 /**
@@ -466,6 +593,7 @@ export function t3ProviderThreads(): T3ProviderThread[] | null {
   const sql = `SELECT json_object('threadId', th.thread_id, 'title', th.title, 'driver', p.driver,
   'active', json(CASE WHEN json_extract(p.payload_json,'$.status') IN ('active','running') THEN 'true' ELSE 'false' END),
   'updatedAt', th.updated_at, 'project', pr.title, 'root', pr.workspace_root,
+  'delegated', json(CASE WHEN json_type(th.payload_json,'$.delegatedFrom') = 'object' THEN 'true' ELSE 'false' END),
   'claudeSids', json((SELECT json_group_array(sid) FROM (
     SELECT json_extract(c.payload_json,'$.nativeThreadRef.nativeId') AS sid
     FROM orchestration_v2_projection_provider_threads c

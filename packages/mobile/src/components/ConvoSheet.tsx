@@ -215,7 +215,6 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
   // Site cards (#204) have no call surface: live there means autoplay to this
   // phone, so the sheet always stays on the chat (read-only thread).
   const site = agent.site === true;
-  // Other-provider threads (#222) are read-only: no live, no call surface.
   const liveEligible = isLiveEligible(agent);
   const callView = state.callView && !site && liveEligible;
   const elapsed = fmtElapsed(state.liveStartedAt, now);

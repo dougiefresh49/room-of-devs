@@ -160,8 +160,7 @@ export function AgentCard({
       ) : (
         // Idle/working/speaking: Replay last (unless speaking) + Chat (injectable/sdk).
         (() => {
-          // Other-provider cards never speak, so there's nothing to replay.
-          const showReplay = !speaking && !agent.provider;
+          const showReplay = !speaking;
           if (!showReplay && !chatEligible) return null;
           return (
             <div
