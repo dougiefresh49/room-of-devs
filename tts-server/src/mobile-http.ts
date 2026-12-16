@@ -29,7 +29,7 @@ import { t3BrowserAuth } from "./t3-browser-auth.js";
 import { tailnetIPv4, tailnetOwner } from "./tailscale-identity.js";
 import { handleSay, siteOriginAllowed, siteThread } from "./site-say.js";
 import { isSiteSessionId } from "./site-id.js";
-import { transcriptThread } from "./services/transcript.js";
+import { tailMessages, transcriptThread } from "./services/transcript.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 /** Built mobile Vite SPA. */
@@ -691,7 +691,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     }
     const parsedLimit = Number.parseInt(url.searchParams.get("limit") ?? "40", 10);
     const limit = Number.isFinite(parsedLimit) && parsedLimit >= 0 ? parsedLimit : 40;
-    sendJson(res, 200, { sessionId, items: limit === 0 ? [] : items.slice(-limit) });
+    sendJson(res, 200, { sessionId, items: tailMessages(items, limit) });
     return;
   }
 

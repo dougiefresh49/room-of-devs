@@ -143,11 +143,29 @@ function readTranscriptRaw(sessionId: string): string | null {
   }
 }
 
+/** A user message, a slash command, or an interrupt closes the agent's turn;
+ *  thinking rows and other events (a skill loading mid-turn) do not. */
+function endsTurn(item: TranscriptEntry): boolean {
+  if (item.role === "user") return true;
+  return item.role === "event" && (item.text.startsWith("/") || item.text === "Interrupted");
+}
+
+/** The last `limit` user/agent messages plus the thinking and event rows
+ *  between them, so thinking rows don't crowd out history (#213). */
+export function tailMessages<T extends TranscriptEntry>(items: T[], limit: number): T[] {
+  if (limit <= 0) return [];
+  let seen = 0;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].role !== "user" && items[i].role !== "agent") continue;
+    if (++seen === limit) return items.slice(i);
+  }
+  return items;
+}
+
 /**
  * UI thread projection (mobile chat view): user + agent text messages plus
  * thinking rows and harness events, with `final` marking the last agent
- * message before each user turn (and the trailing one). Thinking and event
- * rows never end a turn.
+ * message before each user turn (and the trailing one).
  */
 export function transcriptThread(sessionId: string): ThreadItem[] | null {
   const raw = readTranscriptRaw(sessionId);
@@ -158,7 +176,7 @@ export function transcriptThread(sessionId: string): ThreadItem[] | null {
     if (item.role === "agent") {
       item.final = false;
       lastAgent = item;
-    } else if (item.role === "user" && lastAgent) {
+    } else if (endsTurn(item) && lastAgent) {
       lastAgent.final = true;
       lastAgent = null;
     }
