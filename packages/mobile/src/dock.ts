@@ -11,6 +11,7 @@
  */
 import type { AgentView, NowPlaying } from "@room/protocol";
 import type { PlayerSnapshot } from "./audio/controller.js";
+import { readLiveMuted } from "./agent-ext.js";
 import { avatarDir } from "./avatar.js";
 
 export type DockKind = "phone" | "mac";
@@ -100,4 +101,28 @@ function macDurationSec(np: NowPlaying): number {
   const cps = np.approxCharsPerSec > 0 ? np.approxCharsPerSec : 15;
   const guess = (np.text || "").length / cps;
   return guess > 0 ? guess : 0;
+}
+
+/** One live session for the docked bar (#220). */
+export interface LiveCall {
+  sessionId: string;
+  agent: AgentView;
+  name: string;
+  muted: boolean;
+}
+
+/**
+ * Sessions with a live call on, for the docked bar. Site cards (#204) are left
+ * out: their live is a standing autoplay setting, not a call. Sessions whose
+ * End is in flight (`ending`) are left out so End reads as instant.
+ */
+export function deriveLiveCalls(agents: AgentView[], ending: ReadonlySet<string>): LiveCall[] {
+  return agents
+    .filter((a) => a.live?.on && a.site !== true && !ending.has(a.sessionId))
+    .map((a) => ({
+      sessionId: a.sessionId,
+      agent: a,
+      name: a.label || a.name,
+      muted: readLiveMuted(a),
+    }));
 }
