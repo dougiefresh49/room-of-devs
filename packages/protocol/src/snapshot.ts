@@ -88,6 +88,12 @@ export const AgentViewSchema = v.object({
    * replyable; live on means autoplay to the phone. Additive; readers default false.
    */
   site: v.optional(v.boolean()),
+  /**
+   * T3 driver of a non-Claude T3 thread ("codex", "antigravity", "cursor"): a
+   * display card read from T3's store. It fires no hooks, so it never speaks
+   * or takes replies. Additive; absent on every other card.
+   */
+  provider: v.optional(v.string()),
   /** Reply capability across team inject and provisioned SDK dispatch. */
   replyable: v.optional(v.boolean()),
   live: v.nullable(AgentLiveSchema),

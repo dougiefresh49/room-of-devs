@@ -107,6 +107,7 @@ export function AgentCard({
               {displayName}
             </div>
             {agent.site ? <Tag className="shrink-0">site</Tag> : null}
+            {agent.provider ? <Tag className="shrink-0">{agent.provider}</Tag> : null}
           </div>
           <StateBadge state={agent.state} />
           <div className="chips">
@@ -159,7 +160,8 @@ export function AgentCard({
       ) : (
         // Idle/working/speaking: Replay last (unless speaking) + Chat (injectable/sdk).
         (() => {
-          const showReplay = !speaking;
+          // Other-provider cards never speak, so there's nothing to replay.
+          const showReplay = !speaking && !agent.provider;
           if (!showReplay && !chatEligible) return null;
           return (
             <div

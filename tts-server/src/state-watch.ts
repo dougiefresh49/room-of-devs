@@ -15,7 +15,7 @@ import {
 } from "./config.js";
 import { getCharacter } from "./dynamic-response.js";
 import { isSiteSessionId } from "./site-id.js";
-import { projectsForSessions, resolveEffectiveVoices } from "./session-voice.js";
+import { projectNameForDir, projectsForSessions, resolveEffectiveVoices } from "./session-voice.js";
 import type { SessionState } from "./state.js";
 import type { NowPlaying } from "./protocol/index.js";
 import { NOW_PLAYING_PATH } from "./now-playing.js";
@@ -31,6 +31,7 @@ import {
 } from "./live-mode.js";
 import { T3_AUTH_REV_PATH, invalidateT3BearerCache, t3ReplyProvisioned } from "./t3-reply.js";
 import { T3_SETTLED_PATH, loadSettledSessions } from "./t3-settled.js";
+import { t3ProviderThreads, type T3ProviderThread } from "./t3-thread-state.js";
 
 const HOLD_ROOM_PATH = join(TTS_DIR, ".hold-room.json");
 const PAUSED_FLAG_PATH = join(TTS_DIR, ".playback-paused");
@@ -383,7 +384,103 @@ export function buildSnapshot(): AgentView[] {
     log("state-watch", `buildSnapshot failed: ${err?.message ?? err}`);
   }
 
+  try {
+    // A thread that switched over from Claude keeps its Claude card (#192).
+    const roomIds = new Set(agents.map((a) => a.sessionId));
+    const threads = providerThreadRows().filter(
+      (t) => !(t.claudeSids ?? []).some((sid) => roomIds.has(sid)),
+    );
+    agents.push(...providerCards(threads, muted, nicknames));
+  } catch (err: any) {
+    log("state-watch", `provider cards failed: ${err?.message ?? err}`);
+  }
+
   return agents;
+}
+
+/** Card id for a non-Claude T3 thread; never a Claude session UUID. */
+export const PROVIDER_CARD_PREFIX = "t3:";
+
+/**
+ * Display cards for T3 threads on other providers (codex, antigravity,
+ * cursor). They fire no Claude Code hooks, so they never queue speech or take
+ * replies here: state and activity come from T3's own store.
+ */
+function providerCards(
+  threads: T3ProviderThread[],
+  muted: Set<string>,
+  nicknames: Record<string, string>,
+): AgentView[] {
+  if (threads.length === 0) return [];
+  const projects = new Map(
+    threads.map((t) => [
+      PROVIDER_CARD_PREFIX + t.threadId,
+      {
+        project: (t.root ? projectNameForDir(t.root) : null) || t.project || null,
+        threadTitle: t.title,
+        subagent: false,
+      },
+    ]),
+  );
+  const voices = resolveEffectiveVoices([...projects.keys()], projects);
+  return threads.map((t) => {
+    const sessionId = PROVIDER_CARD_PREFIX + t.threadId;
+    const voiceId = voices.get(sessionId)?.voiceId;
+    const name = t.title || t.threadId.slice(0, 12);
+    return {
+      sessionId,
+      name,
+      label: nicknames[sessionId] ?? name,
+      state: t.active ? "working" : "idle",
+      raisedAt: null,
+      character: (voiceId ? getCharacter(voiceId)?.name : null) ?? null,
+      project: projects.get(sessionId)?.project ?? null,
+      threadTitle: t.title || null,
+      lastActivityAt: t.updatedAt,
+      raisedCount: 0,
+      supersededCount: 0,
+      muted: muted.has(sessionId),
+      isTeam: false,
+      queuedPreview: null,
+      injectable: false,
+      sdk: false,
+      provider: t.driver,
+      replyable: false,
+      live: null,
+    };
+  });
+}
+
+/**
+ * Threads on other providers change in T3's store, not in ours: the poll
+ * reads it and owns the rows, so a snapshot build never spawns sqlite for
+ * them (builds run on every watched-file event).
+ */
+const PROVIDER_POLL_MS = 15_000;
+let providerPoll: ReturnType<typeof setInterval> | null = null;
+let providerRows: T3ProviderThread[] | null = null;
+let providerRowsAt = 0;
+let providerFingerprint = "";
+
+/** The poll's rows; re-read here when no poll is running to refresh them. */
+function providerThreadRows(): T3ProviderThread[] {
+  if (Date.now() - providerRowsAt > PROVIDER_POLL_MS) pollProviderThreads();
+  return providerRows ?? [];
+}
+
+function pollProviderThreads(): void {
+  // A failed read (store locked, timeout) keeps the last rows.
+  const rows = t3ProviderThreads();
+  providerRowsAt = Date.now();
+  if (!rows) return;
+  providerRows = rows;
+  const print = rows
+    .map((t) => `${t.threadId}|${t.active}|${t.updatedAt}|${t.title}|${t.claudeSids?.join(",")}`)
+    .sort()
+    .join("\n");
+  const changed = print !== providerFingerprint;
+  providerFingerprint = print;
+  if (changed) scheduleNotify();
 }
 
 export function readNowPlaying(): NowPlaying | null {
@@ -539,6 +636,10 @@ export function startStateWatch(): void {
       if (basename(path) === basename(T3_AUTH_REV_PATH)) invalidateT3BearerCache();
       scheduleNotify();
     };
+    if (!providerPoll) {
+      providerPoll = setInterval(pollProviderThreads, PROVIDER_POLL_MS);
+      providerPoll.unref?.();
+    }
     watcher.on("add", onChange);
     watcher.on("change", onChange);
     watcher.on("unlink", onChange);
@@ -555,6 +656,10 @@ export function stopStateWatch(): void {
   if (debounceTimer) {
     clearTimeout(debounceTimer);
     debounceTimer = null;
+  }
+  if (providerPoll) {
+    clearInterval(providerPoll);
+    providerPoll = null;
   }
   if (watcher) {
     watcher.close().catch(() => {});

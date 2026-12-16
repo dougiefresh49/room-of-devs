@@ -385,3 +385,65 @@ ORDER BY created_at DESC, message_id DESC LIMIT 20;`;
   }
   return null;
 }
+
+/** A T3 thread run by a provider other than Claude (codex, antigravity, cursor). */
+export interface T3ProviderThread {
+  threadId: string;
+  title: string;
+  /** T3's provider driver id, e.g. "codex" or "antigravity". */
+  driver: string;
+  /** True while T3 reports the provider thread as running a turn. */
+  active: boolean;
+  updatedAt: string | null;
+  project: string | null;
+  root: string | null;
+  /** Claude sessions this thread ran before a provider switch (#192). */
+  claudeSids: string[];
+}
+
+/**
+ * Every top-level T3 thread on a non-Claude provider that the owner hasn't
+ * settled, archived or deleted. Claude threads get their cards from hooks;
+ * these fire none, so the room reads them straight from T3's store as
+ * display cards. Empty without a v2 store; null when the read fails, so the
+ * caller keeps what it had instead of dropping every card.
+ */
+export function t3ProviderThreads(): T3ProviderThread[] | null {
+  const store = t3Store();
+  if (!store || store.cte !== V2_CTE) return [];
+  const sql = `SELECT json_object('threadId', th.thread_id, 'title', th.title, 'driver', p.driver,
+  'active', json(CASE WHEN json_extract(p.payload_json,'$.status') IN ('active','running') THEN 'true' ELSE 'false' END),
+  'updatedAt', th.updated_at, 'project', pr.title, 'root', pr.workspace_root,
+  'claudeSids', json((SELECT json_group_array(sid) FROM (
+    SELECT json_extract(c.payload_json,'$.nativeThreadRef.nativeId') AS sid
+    FROM orchestration_v2_projection_provider_threads c
+    WHERE c.thread_id = th.thread_id AND c.driver = 'claudeAgent'
+    UNION
+    SELECT json_extract(r.resume_cursor_json,'$.resume') FROM provider_session_runtime r
+    WHERE r.thread_id = th.thread_id))))
+FROM orchestration_v2_projection_threads th
+JOIN orchestration_v2_projection_provider_threads p
+  ON p.provider_thread_id = th.active_provider_thread_id
+LEFT JOIN projection_projects pr ON pr.project_id = th.project_id
+WHERE p.driver IS NOT 'claudeAgent'
+  AND th.deleted_at IS NULL
+  AND th.archived_at IS NULL
+  AND json_extract(th.payload_json,'$.settledOverride') IS NOT 'settled'
+  AND json_extract(th.payload_json,'$.lineage.relationshipToParent') IS NOT 'subagent';`;
+  const out: T3ProviderThread[] = [];
+  try {
+    const lines = queryT3(store.db, sql);
+    if (!lines) return null;
+    for (const line of lines) {
+      try {
+        const row = JSON.parse(line) as T3ProviderThread;
+        if (row.threadId && row.driver) out.push(row);
+      } catch {
+        /* skip malformed row */
+      }
+    }
+  } catch {
+    return null;
+  }
+  return out;
+}

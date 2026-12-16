@@ -609,6 +609,8 @@ function personaBusyReason(persona: string): string | null {
   for (const agent of buildSnapshot()) {
     if (agent.character?.toLowerCase() !== key) continue;
     if (!explicit[agent.sessionId]) continue;
+    // Other-provider T3 cards never speak, so they hold no persona.
+    if (agent.provider) continue;
     // Team sessions are adjudicated by the tmux liveness checks below —
     // a team card with dead tmux is a ghost, not a conflict.
     if (agent.isTeam) continue;
