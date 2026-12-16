@@ -63,6 +63,7 @@ function ownsHistoryTop(): boolean {
 
 function pushOwnedEntry(): void {
   window.history.pushState({ ...(window.history.state ?? {}), [HISTORY_KEY]: true }, "");
+  backNav.pushedHere = true;
 }
 
 /**
@@ -73,7 +74,7 @@ function pushOwnedEntry(): void {
  * and reopen inside that gap: the stray popstate is swallowed and the reopened
  * sheet gets its entry back.
  */
-const backNav = { open: false, backPending: false, onBack: () => {} };
+const backNav = { open: false, backPending: false, pushedHere: false, onBack: () => {} };
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
     if (backNav.backPending) {
@@ -92,8 +93,15 @@ function useBackCloses(open: boolean, onBack: () => void): void {
     if (open) {
       if (!backNav.backPending && !ownsHistoryTop()) pushOwnedEntry();
     } else if (!backNav.backPending && ownsHistoryTop()) {
-      backNav.backPending = true;
-      window.history.back();
+      if (backNav.pushedHere) {
+        backNav.backPending = true;
+        window.history.back();
+      } else {
+        // Left over from before a reload: going back could load the old
+        // document, so only drop the marker.
+        const { [HISTORY_KEY]: _owned, ...rest } = window.history.state as Record<string, unknown>;
+        window.history.replaceState(rest, "");
+      }
     }
   }, [open]);
 }

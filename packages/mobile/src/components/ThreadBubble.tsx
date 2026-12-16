@@ -129,20 +129,26 @@ function PlayChip({
  *  seconds, and the chip turns into a free replay once the clip lands. */
 const GENERATE_COOLDOWN_MS = 30_000;
 
+/** Last billable tap per text. Module-level so collapsing a thinking row or
+ *  reopening the sheet doesn't reset the cooldown. */
+const lastGenerateAt = new Map<string, number>();
+
 /** Billable synthesis: one tap per cooldown, so a double tap bills once. */
 function GenerateChip({ text, onSpeakText }: { text: string; onSpeakText: (text: string) => void }) {
-  const [sent, setSent] = useState(false);
+  const remaining = () => (lastGenerateAt.get(text) ?? 0) + GENERATE_COOLDOWN_MS - Date.now();
+  const [sent, setSent] = useState(() => remaining() > 0);
   useEffect(() => {
     if (!sent) return;
-    const id = setTimeout(() => setSent(false), GENERATE_COOLDOWN_MS);
+    const id = setTimeout(() => setSent(false), Math.max(0, remaining()));
     return () => clearTimeout(id);
-  }, [sent]);
+  }, [sent, text]);
   return (
     <button
       type="button"
       disabled={sent}
       onClick={() => {
-        if (sent) return;
+        if (sent || remaining() > 0) return;
+        lastGenerateAt.set(text, Date.now());
         setSent(true);
         onSpeakText(text);
       }}

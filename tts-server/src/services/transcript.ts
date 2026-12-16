@@ -157,18 +157,27 @@ function endsTurn(item: TranscriptEntry): boolean {
 }
 
 /** The last `limit` user/agent messages plus the thinking and event rows
- *  between them, so thinking rows don't crowd out history (#213). At most
- *  3 × limit rows in all, which bounds the response size. */
+ *  between them, so thinking rows don't crowd out history (#213). Only the
+ *  newest 2 × limit thinking rows are kept, which bounds the response size
+ *  without ever cutting a message. */
 export function tailMessages<T extends TranscriptEntry>(items: T[], limit: number): T[] {
   if (limit <= 0) return [];
-  const maxRows = limit * 3;
+  let start = 0;
   let seen = 0;
   for (let i = items.length - 1; i >= 0; i--) {
-    if (items.length - i >= maxRows) return items.slice(i);
     if (items[i].role !== "user" && items[i].role !== "agent") continue;
-    if (++seen === limit) return items.slice(i);
+    if (++seen === limit) {
+      start = i;
+      break;
+    }
   }
-  return items;
+  let thinkingLeft = limit * 2;
+  const kept: T[] = [];
+  for (let i = items.length - 1; i >= start; i--) {
+    if (items[i].role === "thinking" && thinkingLeft-- <= 0) continue;
+    kept.push(items[i]);
+  }
+  return kept.reverse();
 }
 
 /**
