@@ -50,12 +50,19 @@ function injectedUserEvent(entry: any, text: string): string | null {
     const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(text)?.[1].trim() ?? "";
     if (name) return `/${name}${args ? ` ${args}` : ""}`.slice(0, MAX_USER_CHARS);
   }
-  if (text === "[Request interrupted by user]" || text === "[Request interrupted by user for tool use]") {
+  if (
+    text === "[Request interrupted by user]" ||
+    text === "[Request interrupted by user for tool use]"
+  ) {
     return "Interrupted";
   }
   if (entry?.isCompactSummary) return "Context compacted";
   if (entry?.isMeta) return "";
-  if (/^<(task-notification|local-command-stdout|local-command-caveat|system-reminder|command-message)\b/.test(text)) {
+  if (
+    /^<(task-notification|local-command-stdout|local-command-caveat|system-reminder|command-message)\b/.test(
+      text,
+    )
+  ) {
     return "";
   }
   return null;
@@ -104,8 +111,16 @@ function parseEntries(raw: string): TranscriptEntry[] {
       items.push({ role: "user", text: text.slice(0, MAX_USER_CHARS), at });
     } else if (entry?.type === "assistant") {
       for (const block of blocks) {
-        if (block?.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim()) {
-          items.push({ role: "thinking", text: block.thinking.trim().slice(0, MAX_THINKING_CHARS), at });
+        if (
+          block?.type === "thinking" &&
+          typeof block.thinking === "string" &&
+          block.thinking.trim()
+        ) {
+          items.push({
+            role: "thinking",
+            text: block.thinking.trim().slice(0, MAX_THINKING_CHARS),
+            at,
+          });
           continue;
         }
         if (block?.type !== "text" || typeof block.text !== "string" || !block.text.trim()) {

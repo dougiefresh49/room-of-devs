@@ -113,16 +113,16 @@ function PlayChip({
   onSpeakText,
 }: Pick<ThreadBubbleProps, "play" | "onPlayReplay" | "onGrant" | "onSpeakText">) {
   return play?.kind === "replay" ? (
-        <button type="button" onClick={() => onPlayReplay(play.entry)} className={CHIP_CLASS}>
-          <IconPlay /> Play
-        </button>
-      ) : play?.kind === "update" ? (
-        <button type="button" onClick={onGrant} className={CHIP_CLASS}>
-          <IconSparkle /> Play update
-        </button>
-      ) : play?.kind === "generate" ? (
-        <GenerateChip text={play.text} onSpeakText={onSpeakText} />
-      ) : null;
+    <button type="button" onClick={() => onPlayReplay(play.entry)} className={CHIP_CLASS}>
+      <IconPlay /> Play
+    </button>
+  ) : play?.kind === "update" ? (
+    <button type="button" onClick={onGrant} className={CHIP_CLASS}>
+      <IconSparkle /> Play update
+    </button>
+  ) : play?.kind === "generate" ? (
+    <GenerateChip text={play.text} onSpeakText={onSpeakText} />
+  ) : null;
 }
 
 /** How long a billable Play stays disabled after a tap: synthesis takes a few
@@ -134,7 +134,13 @@ const GENERATE_COOLDOWN_MS = 30_000;
 const lastGenerateAt = new Map<string, number>();
 
 /** Billable synthesis: one tap per cooldown, so a double tap bills once. */
-function GenerateChip({ text, onSpeakText }: { text: string; onSpeakText: (text: string) => void }) {
+function GenerateChip({
+  text,
+  onSpeakText,
+}: {
+  text: string;
+  onSpeakText: (text: string) => void;
+}) {
   const remaining = () => (lastGenerateAt.get(text) ?? 0) + GENERATE_COOLDOWN_MS - Date.now();
   const [sent, setSent] = useState(() => remaining() > 0);
   useEffect(() => {
