@@ -169,8 +169,6 @@ export function ChatView({
   // `step`: an intermediate agent message inside a collapsed turn (#217) gets
   // the same read-aloud as a thinking row.
   const playActionFor = (item: ThreadItem, step = false): BubblePlayAction | null => {
-    // Other-provider threads (#222) never speak: no clips, and no paid read-aloud.
-    if (agent.provider) return null;
     if (item.role === "thinking" || (step && item.role === "agent" && !item.final)) {
       // Read-aloud for a step: free replay when a clip of it exists, else
       // on-demand synthesis (billable, same as older finals).
@@ -402,10 +400,6 @@ export function ChatView({
       ) : site ? (
         <div className="shrink-0 border-t border-line bg-bg-elevated px-4 py-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] text-center text-[13px] text-fg-muted">
           {liveOn ? "New messages play on this phone" : AUTOPLAY_HINT}
-        </div>
-      ) : agent.provider ? (
-        <div className="shrink-0 border-t border-line bg-bg-elevated px-4 py-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] text-center text-[13px] text-fg-muted">
-          Read-only here. Reply in the T3 app.
         </div>
       ) : liveEligible ? (
         <div className="shrink-0 border-t border-line bg-bg-elevated px-4 py-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] text-center text-[13px] text-fg-muted">

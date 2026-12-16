@@ -27,11 +27,21 @@ import {
   PHONE_ACK_PATH,
   loadLiveSessions,
   readFreshPhoneAck,
+  type LiveEntry,
+  type LiveMap,
   type PhoneAck,
 } from "./live-mode.js";
 import { T3_AUTH_REV_PATH, invalidateT3BearerCache, t3ReplyProvisioned } from "./t3-reply.js";
 import { T3_SETTLED_PATH, loadSettledSessions } from "./t3-settled.js";
-import { t3ProviderThreads, type T3ProviderThread } from "./t3-thread-state.js";
+import type { T3ProviderThread } from "./t3-thread-state.js";
+import {
+  isProviderSession,
+  pollProviderRows,
+  providerCardId,
+  providerRows,
+  providerRowsLoaded,
+} from "./t3-provider.js";
+import { watchProviderTurns } from "./t3-provider-turns.js";
 
 const HOLD_ROOM_PATH = join(TTS_DIR, ".hold-room.json");
 const PAUSED_FLAG_PATH = join(TTS_DIR, ".playback-paused");
@@ -362,16 +372,7 @@ export function buildSnapshot(): AgentView[] {
         sdk: state.sdk === true,
         ...(isSiteSessionId(sessionId) ? { site: true } : {}),
         replyable: inTeam || (state.sdk === true && t3Provisioned),
-        live: liveEntry?.on
-          ? {
-              on: true,
-              toolCount: liveEntry.toolCount ?? 0,
-              turnStartedAt: liveEntry.turnStartedAt ?? null,
-              lastActivity: liveEntry.lastActivity ?? null,
-              muted: liveEntry.muted === true,
-              lastEmitAt: liveEntry.lastEmitAt ?? null,
-            }
-          : null,
+        live: liveView(liveEntry),
         failed: lastTurnFailed(
           state.state,
           failedIndex.get(shortSession),
@@ -387,10 +388,10 @@ export function buildSnapshot(): AgentView[] {
   try {
     // A thread that switched over from Claude keeps its Claude card (#192).
     const roomIds = new Set(agents.map((a) => a.sessionId));
-    const threads = providerThreadRows().filter(
+    const threads = providerRows(PROVIDER_POLL_MS).filter(
       (t) => !(t.claudeSids ?? []).some((sid) => roomIds.has(sid)),
     );
-    agents.push(...providerCards(threads, muted, nicknames));
+    mergeProviderCards(agents, threads, muted, nicknames, t3Provisioned, liveMap);
   } catch (err: any) {
     log("state-watch", `provider cards failed: ${err?.message ?? err}`);
   }
@@ -398,23 +399,46 @@ export function buildSnapshot(): AgentView[] {
   return agents;
 }
 
-/** Card id for a non-Claude T3 thread; never a Claude session UUID. */
-export const PROVIDER_CARD_PREFIX = "t3:";
+/** A card's live block from its live_sessions.json entry; null when off. */
+function liveView(entry: LiveEntry | undefined): AgentView["live"] {
+  return entry?.on
+    ? {
+        on: true,
+        toolCount: entry.toolCount ?? 0,
+        turnStartedAt: entry.turnStartedAt ?? null,
+        lastActivity: entry.lastActivity ?? null,
+        muted: entry.muted === true,
+        lastEmitAt: entry.lastEmitAt ?? null,
+      }
+    : null;
+}
 
 /**
- * Display cards for T3 threads on other providers (codex, antigravity,
- * cursor). They fire no Claude Code hooks, so they never queue speech or take
- * replies here: state and activity come from T3's own store.
+ * Cards for T3 threads on other providers (codex, antigravity, cursor). Their
+ * finished turns queue speech through the daemon's own turn watcher (#224),
+ * which writes a state file like a hook would; that file's card (built above
+ * with the queue counts, live entry and failed flag) is kept and given the
+ * thread's title, project, voice and provider. A thread with no state file
+ * gets a plain card. Working comes from T3 either way: no hook reports it.
  */
-function providerCards(
+function mergeProviderCards(
+  agents: AgentView[],
   threads: T3ProviderThread[],
   muted: Set<string>,
   nicknames: Record<string, string>,
-): AgentView[] {
-  if (threads.length === 0) return [];
+  t3Provisioned: boolean,
+  liveMap: LiveMap,
+): void {
+  const ids = new Set(threads.map((t) => providerCardId(t.threadId)));
+  // A state file whose thread left the poll (settled, archived) is no card.
+  for (let i = agents.length - 1; i >= 0; i--) {
+    const sid = agents[i].sessionId;
+    if (isProviderSession(sid) && providerRowsLoaded() && !ids.has(sid)) agents.splice(i, 1);
+  }
+  if (threads.length === 0) return;
   const projects = new Map(
     threads.map((t) => [
-      PROVIDER_CARD_PREFIX + t.threadId,
+      providerCardId(t.threadId),
       {
         project: (t.root ? projectNameForDir(t.root) : null) || t.project || null,
         threadTitle: t.title,
@@ -423,57 +447,72 @@ function providerCards(
     ]),
   );
   const voices = resolveEffectiveVoices([...projects.keys()], projects);
-  return threads.map((t) => {
-    const sessionId = PROVIDER_CARD_PREFIX + t.threadId;
+  const byId = new Map(agents.map((a) => [a.sessionId, a]));
+  for (const t of threads) {
+    const sessionId = providerCardId(t.threadId);
     const voiceId = voices.get(sessionId)?.voiceId;
     const name = t.title || t.threadId.slice(0, 12);
-    return {
-      sessionId,
+    const fields = {
       name,
       label: nicknames[sessionId] ?? name,
-      state: t.active ? "working" : "idle",
-      raisedAt: null,
       character: (voiceId ? getCharacter(voiceId)?.name : null) ?? null,
       project: projects.get(sessionId)?.project ?? null,
       threadTitle: t.title || null,
+      provider: t.driver,
+      sdk: false,
+      injectable: false,
+      replyable: t3Provisioned,
+    };
+    const card = byId.get(sessionId);
+    if (card) {
+      Object.assign(card, fields);
+      if (t.active && (card.state === "idle" || card.state === "working")) card.state = "working";
+      else if (!t.active && card.state === "working") card.state = "idle";
+      if (t.updatedAt && (!card.lastActivityAt || t.updatedAt > card.lastActivityAt)) {
+        card.lastActivityAt = t.updatedAt;
+      }
+      continue;
+    }
+    agents.push({
+      sessionId,
+      ...fields,
+      state: t.active ? "working" : "idle",
+      raisedAt: null,
       lastActivityAt: t.updatedAt,
       raisedCount: 0,
       supersededCount: 0,
       muted: muted.has(sessionId),
       isTeam: false,
       queuedPreview: null,
-      injectable: false,
-      sdk: false,
-      provider: t.driver,
-      replyable: false,
-      live: null,
-    };
-  });
+      live: liveView(liveMap[sessionId]),
+    });
+  }
 }
 
 /**
  * Threads on other providers change in T3's store, not in ours: the poll
  * reads it and owns the rows, so a snapshot build never spawns sqlite for
- * them (builds run on every watched-file event).
+ * them (builds run on every watched-file event). Each poll also runs the
+ * turn watcher, which raises hands and queues finished turns (#224).
  */
-const PROVIDER_POLL_MS = 15_000;
+const PROVIDER_POLL_MS = 5_000;
 let providerPoll: ReturnType<typeof setInterval> | null = null;
-let providerRows: T3ProviderThread[] | null = null;
-let providerRowsAt = 0;
 let providerFingerprint = "";
 
-/** The poll's rows; re-read here when no poll is running to refresh them. */
-function providerThreadRows(): T3ProviderThread[] {
-  if (Date.now() - providerRowsAt > PROVIDER_POLL_MS) pollProviderThreads();
-  return providerRows ?? [];
-}
-
 function pollProviderThreads(): void {
-  // A failed read (store locked, timeout) keeps the last rows.
-  const rows = t3ProviderThreads();
-  providerRowsAt = Date.now();
+  const rows = pollProviderRows();
   if (!rows) return;
-  providerRows = rows;
+  try {
+    // A thread that switched over from Claude while its Claude card is still
+    // up shows that card instead (#192), so it raises no hand of its own.
+    watchProviderTurns(
+      rows.filter(
+        (t) => !(t.claudeSids ?? []).some((sid) => existsSync(join(STATE_DIR, `${sid}.json`))),
+      ),
+    );
+  } catch (err: any) {
+    log("state-watch", `provider turn watch failed: ${err?.message ?? err}`);
+  }
   const print = rows
     .map((t) => `${t.threadId}|${t.active}|${t.updatedAt}|${t.title}|${t.claudeSids?.join(",")}`)
     .sort()

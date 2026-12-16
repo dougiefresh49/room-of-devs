@@ -12,6 +12,7 @@ import {
   siteCardKept,
 } from "./state.js";
 import { findTranscript } from "./live-tail.js";
+import { isProviderSession, providerRowFor, providerRowsLoaded } from "./t3-provider.js";
 import { loadSettledSessions, recordSettledSession } from "./t3-settled.js";
 import { t3DoneSessionIds, t3UnsettledSessions } from "./t3-thread-state.js";
 
@@ -40,6 +41,15 @@ export function reapRoomCards(misses: Map<string, number>): void {
   const t3Unsettled = t3UnsettledSessions();
   const reapedSettled = new Set<string>();
   for (const sid of allSids) {
+    // A provider thread's card (#224) lives while T3 lists the thread: it has
+    // no Claude pid, and it goes when the thread is settled or archived.
+    if (isProviderSession(sid)) {
+      misses.delete(sid);
+      if (!providerRowsLoaded() || providerRowFor(sid) || isSpeaking(sid)) continue;
+      log("server", `Reaping provider card ${sid.slice(0, 12)}: thread gone from T3`);
+      cleanupSession(sid);
+      continue;
+    }
     const done = t3Done.get(sid);
     if (done) {
       misses.delete(sid);

@@ -16,7 +16,8 @@ import { loadConfig, TTS_DIR, PHRASES_DIR } from "./config.js";
 import { effectiveSessionVoices } from "./session-voice.js";
 import { projectVoicesPayload } from "./services/project-voices.js";
 import { CHARACTERS_PATH } from "./characters-path.js";
-import { buildPanelSnapshot, PROVIDER_CARD_PREFIX, subscribe } from "./state-watch.js";
+import { buildPanelSnapshot, subscribe } from "./state-watch.js";
+import { providerThreadIdOf } from "./t3-provider.js";
 import {
   dispatchPanelAction,
   handleReplyAction,
@@ -683,11 +684,9 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     } catch {
       /* malformed escape: rejected below */
     }
-    // A provider card (#208) is `t3:<threadId>`; T3 thread ids carry ':' and
-    // '%' and are only ever a SQL literal, never a path.
-    const t3ThreadId = sessionId.startsWith(PROVIDER_CARD_PREFIX)
-      ? sessionId.slice(PROVIDER_CARD_PREFIX.length)
-      : null;
+    // A provider card (#224) is `t3:<hash>:<threadId>`; T3 thread ids carry
+    // ':' and '%' and are only ever a SQL literal, never a path.
+    const t3ThreadId = providerThreadIdOf(sessionId);
     // Real ids are UUIDs; the wider [a-z0-9-] admits mock-live harness ids
     // (mock-<ts>-<pid>) while still excluding every path-traversal character.
     const valid =
@@ -710,7 +709,9 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     }
     const parsedLimit = Number.parseInt(url.searchParams.get("limit") ?? "40", 10);
     const limit = Number.isFinite(parsedLimit) && parsedLimit >= 0 ? parsedLimit : 40;
-    sendJson(res, 200, { sessionId, items: tailMessages(items, limit) });
+    // A T3 thread comes windowed by owner turns already (#224).
+    const window = t3ThreadId !== null ? items : tailMessages(items, limit);
+    sendJson(res, 200, { sessionId, items: window });
     return;
   }
 

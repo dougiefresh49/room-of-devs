@@ -23,6 +23,7 @@ import {
 } from "./config.js";
 import { CHARACTERS_PATH } from "./characters-path.js";
 import { t3ThreadLabels, t3ThreadProjects } from "./t3-thread-state.js";
+import { providerRowFor } from "./t3-provider.js";
 
 const HOME = homedir();
 const MAX_WALK_UP = 12;
@@ -130,6 +131,12 @@ export function projectsForSessions(
   for (const { sessionId } of sessions) {
     const cwd = cwds.get(sessionId);
     let project = cwd ? projectNameForDir(cwd) : null;
+    // A provider thread's card (#224): its project comes from the T3 poll.
+    const provider = providerRowFor(sessionId);
+    if (provider) {
+      project =
+        (provider.root ? projectNameForDir(provider.root) : null) || provider.project || null;
+    }
     const active = t3.get(sessionId);
     const label = active ?? t3Projects.get(sessionId);
     if (label) {
