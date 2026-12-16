@@ -459,15 +459,20 @@ function providerCards(
 const PROVIDER_POLL_MS = 15_000;
 let providerPoll: ReturnType<typeof setInterval> | null = null;
 let providerRows: T3ProviderThread[] | null = null;
+let providerRowsAt = 0;
 let providerFingerprint: string | null = null;
 
+/** The poll's rows; re-read here when no poll is running to refresh them. */
 function providerThreadRows(): T3ProviderThread[] {
-  if (!providerRows) pollProviderThreads();
+  if (!providerRows || Date.now() - providerRowsAt > PROVIDER_POLL_MS) pollProviderThreads();
   return providerRows ?? [];
 }
 
 function pollProviderThreads(): void {
+  // A failed read (store locked, timeout) keeps the last rows.
   const rows = t3ProviderThreads();
+  providerRowsAt = Date.now();
+  if (!rows) return;
   providerRows = rows;
   const print = rows
     .map((t) => `${t.threadId}|${t.active}|${t.updatedAt}|${t.title}|${t.claudeSids?.join(",")}`)

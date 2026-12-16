@@ -405,17 +405,22 @@ export interface T3ProviderThread {
  * Every top-level T3 thread on a non-Claude provider that the owner hasn't
  * settled, archived or deleted. Claude threads get their cards from hooks;
  * these fire none, so the room reads them straight from T3's store as
- * display cards. Empty without a readable v2 store.
+ * display cards. Empty without a v2 store; null when the read fails, so the
+ * caller keeps what it had instead of dropping every card.
  */
-export function t3ProviderThreads(): T3ProviderThread[] {
+export function t3ProviderThreads(): T3ProviderThread[] | null {
   const store = t3Store();
   if (!store || store.cte !== V2_CTE) return [];
   const sql = `SELECT json_object('threadId', th.thread_id, 'title', th.title, 'driver', p.driver,
   'active', json(CASE WHEN json_extract(p.payload_json,'$.status') IN ('active','running') THEN 'true' ELSE 'false' END),
   'updatedAt', th.updated_at, 'project', pr.title, 'root', pr.workspace_root,
-  'claudeSids', json((SELECT json_group_array(json_extract(c.payload_json,'$.nativeThreadRef.nativeId'))
+  'claudeSids', json((SELECT json_group_array(sid) FROM (
+    SELECT json_extract(c.payload_json,'$.nativeThreadRef.nativeId') AS sid
     FROM orchestration_v2_projection_provider_threads c
-    WHERE c.thread_id = th.thread_id AND c.driver = 'claudeAgent')))
+    WHERE c.thread_id = th.thread_id AND c.driver = 'claudeAgent'
+    UNION
+    SELECT json_extract(r.resume_cursor_json,'$.resume') FROM provider_session_runtime r
+    WHERE r.thread_id = th.thread_id))))
 FROM orchestration_v2_projection_threads th
 JOIN orchestration_v2_projection_provider_threads p
   ON p.provider_thread_id = th.active_provider_thread_id
@@ -427,7 +432,9 @@ WHERE p.driver IS NOT 'claudeAgent'
   AND json_extract(th.payload_json,'$.lineage.relationshipToParent') IS NOT 'subagent';`;
   const out: T3ProviderThread[] = [];
   try {
-    for (const line of queryT3(store.db, sql) ?? []) {
+    const lines = queryT3(store.db, sql);
+    if (!lines) return null;
+    for (const line of lines) {
       try {
         const row = JSON.parse(line) as T3ProviderThread;
         if (row.threadId && row.driver) out.push(row);
@@ -436,7 +443,7 @@ WHERE p.driver IS NOT 'claudeAgent'
       }
     }
   } catch {
-    /* best-effort */
+    return null;
   }
   return out;
 }
