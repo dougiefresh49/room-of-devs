@@ -12,6 +12,7 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { AgentView } from "@room/protocol";
+import { SummaryText } from "@room/ui";
 import type { LiveTransition, PendingReply } from "../convo-state.js";
 import type { ReplayEntry, ThreadItem } from "../api.js";
 import { findReplayForFinal } from "../thread.js";
@@ -145,6 +146,12 @@ export function ChatView({
     return null;
   }, [items]);
   const playActionFor = (item: ThreadItem): BubblePlayAction | null => {
+    if (item.role === "thinking") {
+      // Read-aloud for an expanded thinking row: free replay when a clip of
+      // it exists, else on-demand synthesis (billable, same as older finals).
+      const replay = findReplayForFinal(replayAll, agent.sessionId, item.text);
+      return replay ? { kind: "replay", entry: replay } : { kind: "generate", text: item.text };
+    }
     if (item.role !== "agent" || !item.final) return null;
     if (item === lastFinal && agent.state === "hand_raised") return { kind: "update" };
     const replay = findReplayForFinal(replayAll, agent.sessionId, item.text);
@@ -303,9 +310,9 @@ export function ChatView({
             ) : row.kind === "pending" ? (
               <div
                 key={`pending-${row.at}`}
-                className="max-w-[92%] self-end whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-line bg-surface-strong px-3.5 py-2.5 text-[14px] leading-relaxed text-fg opacity-75"
+                className="max-w-[92%] self-end break-words rounded-2xl rounded-br-md border border-line bg-surface-strong px-3.5 py-2.5 text-[14px] leading-relaxed text-fg opacity-75"
               >
-                {row.text}
+                <SummaryText text={row.text} linkPolicy="inert" className="cv-md" />
                 <div className="mt-0.5 text-right text-[10px] font-medium text-fg-muted">
                   sending…
                 </div>

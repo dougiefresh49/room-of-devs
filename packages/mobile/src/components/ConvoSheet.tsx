@@ -53,6 +53,39 @@ function fmtElapsed(startedAt: number | null, now: number): string {
   return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
 }
 
+/** Marker on the history entry the open sheet owns. */
+const HISTORY_KEY = "roomConvo";
+
+function ownsHistoryTop(): boolean {
+  const st: unknown = window.history.state;
+  return !!st && typeof st === "object" && (st as Record<string, unknown>)[HISTORY_KEY] === true;
+}
+
+/**
+ * Browser back (Android's edge swipe, the back button) closes the sheet
+ * instead of leaving the app: opening pushes one same-URL history entry, and
+ * popping it calls `onBack`. Closing any other way pops that entry, so the
+ * stack never grows.
+ */
+function useBackCloses(open: boolean, onBack: () => void): void {
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
+  useEffect(() => {
+    if (!open) return;
+    if (!ownsHistoryTop()) {
+      window.history.pushState({ ...(window.history.state ?? {}), [HISTORY_KEY]: true }, "");
+    }
+    const onPop = () => {
+      if (!ownsHistoryTop()) onBackRef.current();
+    };
+    window.addEventListener("popstate", onPop);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      if (ownsHistoryTop()) window.history.back();
+    };
+  }, [open]);
+}
+
 /** The visible viewport (bug 5): tracks the software keyboard so the sheet —
  *  and the composer at its bottom — shrink to the area ABOVE the keyboard. */
 interface Viewport {
@@ -109,6 +142,9 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
   // Captured inside onOpenAutoFocus: a mount effect is too late (child
   // effects run first, so Radix has already moved focus into the sheet).
   const restoreFocusRef = useRef<HTMLElement | null>(null);
+  // Kept in a ref so the back handler always sees the current session's state.
+  const closeRef = useRef<() => void>(() => convo.close());
+  useBackCloses(!!sessionId && !!agent, () => closeRef.current());
 
   if (!sessionId || !agent) return null;
 
@@ -275,6 +311,12 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
     }
   };
 
+  const closeSheet = () => {
+    endAutoLiveOnClose();
+    convo.close();
+  };
+  closeRef.current = closeSheet;
+
   const handleSend = async (text: string): Promise<boolean> => {
     if (text.length > 4000) {
       audioController.announce("Reply too long");
@@ -308,10 +350,7 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
     <Sheet
       open
       onOpenChange={(next) => {
-        if (!next) {
-          endAutoLiveOnClose();
-          convo.close();
-        }
+        if (!next) closeSheet();
       }}
     >
       {/*
@@ -405,10 +444,7 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
               onEndLive={handleEndLive}
               onToggleMute={handleToggleMute}
               onBackToCall={() => convo.setCallView(true)}
-              onCollapse={() => {
-                endAutoLiveOnClose();
-                convo.close();
-              }}
+              onCollapse={closeSheet}
               onPlay={handlePlay}
               onGrant={handleGrant}
               onSpeakText={handleSpeakText}

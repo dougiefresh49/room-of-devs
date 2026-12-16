@@ -20,16 +20,39 @@ const MAX_PARSE_BYTES = 8 * 1024 * 1024;
  *  chars and were cut off mid-word in the chat view (#212); 20,000 keeps a
  *  40-item /thread response under ~1MB even in the worst case. */
 const MAX_TEXT_CHARS = 20_000;
-/** User entries stay at the reply limit (4,000): Claude Code also writes skill
- *  and command bodies as user text, and those must not fill the phone with
- *  pages of prose (hiding them properly is #214). */
+/** User entries stay at the reply limit (4,000). Harness-injected bodies
+ *  (skills, command expansions) are dropped or collapsed below (#214). */
 const MAX_USER_CHARS = 4_000;
 
 export interface TranscriptEntry {
-  role: "user" | "agent";
+  /** "thinking" = an assistant thinking block (#213); "event" = a one-line
+   *  harness marker such as a loaded skill or a slash command (#214). */
+  role: "user" | "agent" | "thinking" | "event";
   /** Text blocks only in this projection; truncated to MAX_TEXT_CHARS (user: MAX_USER_CHARS) each. */
   text: string;
   at: string | null;
+}
+
+/**
+ * Harness-injected `type:user` text (#214): Claude Code writes skill bodies,
+ * command expansions and reminders into the transcript as user entries. Returns
+ * the one-line event to show instead, "" to drop the entry, or null when the
+ * text is something the owner (or a T3 agent relaying for them) really sent.
+ */
+function injectedUserEvent(entry: any, text: string): string | null {
+  const skill = /^Base directory for this skill: (\S+)/.exec(text);
+  if (skill) return `Loaded skill ${skill[1].replace(/\/+$/, "").split("/").pop()}`;
+  const command = /<command-name>\s*\/?([^<\s]+)\s*<\/command-name>/.exec(text);
+  if (command) return `/${command[1]}`;
+  if (text === "[Request interrupted by user]" || text === "[Request interrupted by user for tool use]") {
+    return "Interrupted";
+  }
+  if (entry?.isCompactSummary) return "Context compacted";
+  if (entry?.isMeta) return "";
+  if (/^<(task-notification|local-command-stdout|local-command-caveat|system-reminder|command-message)\b/.test(text)) {
+    return "";
+  }
+  return null;
 }
 
 export interface ThreadItem extends TranscriptEntry {
@@ -37,7 +60,8 @@ export interface ThreadItem extends TranscriptEntry {
   final?: boolean;
 }
 
-/** Raw JSONL lines → typed entries. Sidechains and tool results excluded. */
+/** Raw JSONL lines → typed entries. Sidechains and tool results excluded;
+ *  harness-injected user text becomes an event or is dropped. */
 function parseEntries(raw: string): TranscriptEntry[] {
   const items: TranscriptEntry[] = [];
   for (const line of raw.split("\n")) {
@@ -64,10 +88,20 @@ function parseEntries(raw: string): TranscriptEntry[] {
               .map((b: any) => b.text)
               .join("\n")
       ).trim();
-      if (!text || text.startsWith("<task-notification")) continue;
+      if (!text) continue;
+      const event = injectedUserEvent(entry, text);
+      if (event === "") continue;
+      if (event !== null) {
+        items.push({ role: "event", text: event, at });
+        continue;
+      }
       items.push({ role: "user", text: text.slice(0, MAX_USER_CHARS), at });
     } else if (entry?.type === "assistant") {
       for (const block of blocks) {
+        if (block?.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim()) {
+          items.push({ role: "thinking", text: block.thinking.trim().slice(0, MAX_TEXT_CHARS), at });
+          continue;
+        }
         if (block?.type !== "text" || typeof block.text !== "string" || !block.text.trim()) {
           continue;
         }
@@ -110,9 +144,10 @@ function readTranscriptRaw(sessionId: string): string | null {
 }
 
 /**
- * UI thread projection (mobile chat view): user + agent text messages, with
- * `final` marking the last agent message before each user turn (and the
- * trailing one). Identical output to the old mobile-http transcriptThread.
+ * UI thread projection (mobile chat view): user + agent text messages plus
+ * thinking rows and harness events, with `final` marking the last agent
+ * message before each user turn (and the trailing one). Thinking and event
+ * rows never end a turn.
  */
 export function transcriptThread(sessionId: string): ThreadItem[] | null {
   const raw = readTranscriptRaw(sessionId);
@@ -123,7 +158,7 @@ export function transcriptThread(sessionId: string): ThreadItem[] | null {
     if (item.role === "agent") {
       item.final = false;
       lastAgent = item;
-    } else if (lastAgent) {
+    } else if (item.role === "user" && lastAgent) {
       lastAgent.final = true;
       lastAgent = null;
     }

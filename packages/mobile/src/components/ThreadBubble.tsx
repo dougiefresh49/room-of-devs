@@ -1,16 +1,20 @@
 /**
  * One chat message (spec §B1), laid out like T3 Code (#212): the user's text
  * is a right-aligned card; the agent's text has no card and spans the full
- * thread width. Agent text is sanitized markdown (SummaryText → @room/ui Markdown, mobile "inert" link
- * policy); user text stays plain. Agent FINAL bubbles carry a play affordance
+ * thread width. Both roles render sanitized markdown (SummaryText → @room/ui
+ * Markdown, mobile "inert" link policy). Thinking blocks are a collapsed
+ * "Thinking" row that expands to the text plus a play chip (#213); harness
+ * events (a loaded skill, a slash command) are one muted line (#214). Agent FINAL bubbles carry a play affordance
  * (owner 2026-08-15): "replay" replays the saved clip for free (play icon);
  * "update" grants the queued unheard update; "generate" re-synthesizes an
  * older final with no clip. The sparkle icon marks the billable pair
  * (update/generate both synthesize) vs the free replay. The parent resolves
  * which action applies and handles the dispatch.
  */
+import { useState, type ReactNode } from "react";
 import { IconPlay, IconSparkle, SummaryText } from "@room/ui";
 import type { ReplayEntry, ThreadItem } from "../api.js";
+import { IconChevron } from "../icons.js";
 
 export type BubblePlayAction =
   | { kind: "replay"; entry: ReplayEntry }
@@ -37,10 +41,26 @@ export function ThreadBubble({
 }: ThreadBubbleProps) {
   if (item.role === "user") {
     return (
-      <div className="max-w-[92%] self-end whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-line bg-surface-strong px-3.5 py-2.5 text-[14px] leading-relaxed text-fg">
+      <div className="max-w-[92%] self-end break-words rounded-2xl rounded-br-md border border-line bg-surface-strong px-3.5 py-2.5 text-[14px] leading-relaxed text-fg">
+        <SummaryText text={item.text} linkPolicy="inert" className="cv-md" />
+      </div>
+    );
+  }
+
+  if (item.role === "event") {
+    return (
+      <div className="w-full min-w-0 truncate px-1 text-[12px] font-medium text-fg-faint">
         {item.text}
       </div>
     );
+  }
+
+  const chip = (
+    <PlayChip play={play} onPlayReplay={onPlayReplay} onGrant={onGrant} onSpeakText={onSpeakText} />
+  );
+
+  if (item.role === "thinking") {
+    return <ThinkingRow text={item.text} chip={chip} />;
   }
 
   const dim = !item.final;
@@ -51,7 +71,48 @@ export function ThreadBubble({
         linkPolicy="inert"
         className={`cv-md text-[14px] leading-relaxed ${dim ? "text-fg-muted" : "text-fg"}`}
       />
-      {play?.kind === "replay" ? (
+      {chip}
+    </div>
+  );
+}
+
+/** Collapsed by default like T3 Code; expanding shows the text and its play chip. */
+function ThinkingRow({ text, chip }: { text: string; chip: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="w-full min-w-0 self-stretch px-1">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="inline-flex items-center gap-1 rounded-md py-0.5 text-[12px] font-semibold text-fg-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [&_svg]:size-3.5"
+      >
+        <span className={`transition-transform ${open ? "" : "-rotate-90"}`}>
+          <IconChevron />
+        </span>
+        Thinking
+      </button>
+      {open ? (
+        <div className="mt-1 break-words border-l-2 border-line pl-3">
+          <SummaryText
+            text={text}
+            linkPolicy="inert"
+            className="cv-md text-[13px] leading-relaxed text-fg-muted"
+          />
+          {chip}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function PlayChip({
+  play,
+  onPlayReplay,
+  onGrant,
+  onSpeakText,
+}: Pick<ThreadBubbleProps, "play" | "onPlayReplay" | "onGrant" | "onSpeakText">) {
+  return play?.kind === "replay" ? (
         <button type="button" onClick={() => onPlayReplay(play.entry)} className={CHIP_CLASS}>
           <IconPlay /> Play
         </button>
@@ -63,7 +124,5 @@ export function ThreadBubble({
         <button type="button" onClick={() => onSpeakText(play.text)} className={CHIP_CLASS}>
           <IconSparkle /> Play
         </button>
-      ) : null}
-    </div>
-  );
+      ) : null;
 }
