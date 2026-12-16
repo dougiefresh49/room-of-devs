@@ -4,8 +4,9 @@
  * thread width. Both roles render sanitized markdown (SummaryText → @room/ui
  * Markdown, mobile "inert" link policy). Thinking blocks are a collapsed
  * "Thinking" row that expands to the text plus a play chip (#213); harness
- * events (a loaded skill, a slash command) are one muted line (#214). Agent FINAL bubbles carry a play affordance
- * (owner 2026-08-15): "replay" replays the saved clip for free (play icon);
+ * events (a loaded skill, a slash command) are one muted line (#214). Agent
+ * FINAL bubbles carry a play affordance (owner 2026-08-15), and so do the
+ * intermediate messages inside a collapsed turn (#217): "replay" replays the saved clip for free (play icon);
  * "update" grants the queued unheard update; "generate" re-synthesizes an
  * older final with no clip. The sparkle icon marks the billable pair
  * (update/generate both synthesize) vs the free replay. The parent resolves
@@ -76,22 +77,39 @@ export function ThreadBubble({
   );
 }
 
+/** The collapsed-row toggle shared by thinking rows and turn groups. */
+function CollapseToggle({
+  open,
+  onToggle,
+  children,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={open}
+      className="inline-flex items-center gap-1 rounded-md py-0.5 text-[12px] font-semibold text-fg-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [&_svg]:size-3.5"
+    >
+      <span className={`transition-transform ${open ? "" : "-rotate-90"}`}>
+        <IconChevron />
+      </span>
+      {children}
+    </button>
+  );
+}
+
 /** Collapsed by default like T3 Code; expanding shows the text and its play chip. */
 function ThinkingRow({ text, chip }: { text: string; chip: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="w-full min-w-0 self-stretch px-1">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="inline-flex items-center gap-1 rounded-md py-0.5 text-[12px] font-semibold text-fg-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [&_svg]:size-3.5"
-      >
-        <span className={`transition-transform ${open ? "" : "-rotate-90"}`}>
-          <IconChevron />
-        </span>
+      <CollapseToggle open={open} onToggle={() => setOpen((v) => !v)}>
         Thinking
-      </button>
+      </CollapseToggle>
       {open ? (
         <div className="mt-1 break-words border-l-2 border-line pl-3">
           <SummaryText
@@ -102,6 +120,24 @@ function ThinkingRow({ text, chip }: { text: string; chip: ReactNode }) {
           {chip}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * A finished turn's steps behind one "Worked for 11m 40s" row, like T3 Code
+ * (#217). Collapsed by default; expanding shows the steps in order.
+ */
+export function TurnGroup({ label, children }: { label: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="flex w-full min-w-0 flex-col gap-3 self-stretch">
+      <div className="border-b border-line px-1 pb-1.5">
+        <CollapseToggle open={open} onToggle={() => setOpen((v) => !v)}>
+          {label}
+        </CollapseToggle>
+      </div>
+      {open ? children : null}
     </div>
   );
 }

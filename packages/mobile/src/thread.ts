@@ -111,3 +111,71 @@ export function lastFinalTextSince(items: readonly ThreadItem[], since: number |
   }
   return "";
 }
+
+/** "Worked for 11m 40s" from the owner message to the final; "Worked" when
+ *  either timestamp is missing. */
+export function workedLabel(startAt: string | null, endAt: string | null): string {
+  const start = startAt ? Date.parse(startAt) : NaN;
+  const end = endAt ? Date.parse(endAt) : NaN;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return "Worked";
+  const sec = Math.round((end - start) / 1000);
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const parts = h ? [`${h}h`, `${m}m`] : m ? [`${m}m`, `${s}s`] : [`${s}s`];
+  return `Worked for ${parts.join(" ")}`;
+}
+
+export type ThreadBlock<R> =
+  | { kind: "row"; row: R }
+  | { kind: "turn"; key: string; label: string; steps: R[] };
+
+/**
+ * Collapse each finished turn like T3 Code (#217): the rows between the
+ * owner's message and the turn's last final agent message become one
+ * "Worked for …" block. `boundary` marks an owner turn (a message, a slash
+ * command, a pending echo). The last turn stays expanded while
+ * `lastInProgress`, since `/thread` marks the trailing agent message final
+ * even mid-turn.
+ */
+export function groupTurns<R>(
+  rows: readonly R[],
+  item: (r: R) => ThreadItem | null,
+  boundary: (r: R) => boolean,
+  lastInProgress: boolean,
+): ThreadBlock<R>[] {
+  const out: ThreadBlock<R>[] = [];
+  let i = 0;
+  while (i < rows.length) {
+    // One segment: an optional owner row, then everything up to the next one.
+    const owner = boundary(rows[i]) ? rows[i] : null;
+    if (owner) out.push({ kind: "row", row: owner });
+    const first = owner ? i + 1 : i;
+    let end = first;
+    while (end < rows.length && !boundary(rows[end])) end++;
+    let fin = -1;
+    if (end < rows.length || !lastInProgress) {
+      for (let j = end - 1; j >= first; j--) {
+        const it = item(rows[j]);
+        if (it?.role === "agent" && it.final) {
+          fin = j;
+          break;
+        }
+      }
+    }
+    let k = first;
+    if (fin > first) {
+      const start = owner ? (item(owner)?.at ?? null) : null;
+      out.push({
+        kind: "turn",
+        key: `${start ?? "lead"}|${item(rows[first])?.at ?? first}`,
+        label: workedLabel(start, item(rows[fin])?.at ?? null),
+        steps: rows.slice(first, fin),
+      });
+      k = fin;
+    }
+    for (; k < end; k++) out.push({ kind: "row", row: rows[k] });
+    i = end;
+  }
+  return out;
+}
