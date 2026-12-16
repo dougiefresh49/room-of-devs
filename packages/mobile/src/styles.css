@@ -159,10 +159,10 @@ body,
    sizes and code styling, so without these rules markdown read as a
    wall of plain lines. Scoped to .cv-md (ThreadBubble / CallView).
    ============================================================ */
-.cv-md > :first-child {
+.cv-md.cv-md > :first-child {
   margin-top: 0;
 }
-.cv-md > :last-child {
+.cv-md.cv-md > :last-child {
   margin-bottom: 0;
 }
 .cv-md p,
@@ -176,7 +176,6 @@ body,
 .cv-md .md-heading {
   margin: 1em 0 0.4em;
   font-weight: 700;
-  color: var(--room-text);
   line-height: 1.3;
 }
 .cv-md .md-h1 {
@@ -190,7 +189,6 @@ body,
 }
 .cv-md strong {
   font-weight: 700;
-  color: var(--room-text);
 }
 .cv-md em {
   font-style: italic;

@@ -1,3 +1,4 @@
+import { memo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkBreaks from "remark-breaks";
@@ -5,7 +6,9 @@ import remarkGfm from "remark-gfm";
 
 export type LinkPolicy = "inert" | "external";
 
-export function Markdown({
+/** Memoized: the mobile chat re-renders every second while live, and a
+ *  thread of long reports must not re-run the markdown pipeline each tick. */
+export const Markdown = memo(function Markdown({
   text,
   linkPolicy,
   className,
@@ -41,10 +44,11 @@ export function Markdown({
   // remark-gfm: tables, strikethrough, task lists and autolinks, as agents
   // write them (#212). remark-breaks: the legacy renderer emitted <br> for
   // single newlines inside a paragraph; spoken summaries rely on that rhythm.
+  // singleTilde off: "~/.cursor (or ~/.claude)" must not render struck out.
   return (
     <div className={className}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkBreaks]}
+        remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkBreaks]}
         rehypePlugins={[rehypeSanitize]}
         components={components}
       >
@@ -52,4 +56,4 @@ export function Markdown({
       </ReactMarkdown>
     </div>
   );
-}
+});
