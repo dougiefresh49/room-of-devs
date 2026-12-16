@@ -38,7 +38,7 @@ interface ChatViewProps {
   liveTransition: LiveTransition;
   liveMuted: boolean;
   muteBusy: boolean;
-  chatEligible: boolean;
+  liveEligible: boolean;
   onGoLive: () => void;
   onEndLive: () => void;
   onToggleMute: () => void;
@@ -84,7 +84,7 @@ export function ChatView({
   liveTransition,
   liveMuted,
   muteBusy,
-  chatEligible,
+  liveEligible,
   onGoLive,
   onEndLive,
   onToggleMute,
@@ -169,6 +169,8 @@ export function ChatView({
   // `step`: an intermediate agent message inside a collapsed turn (#217) gets
   // the same read-aloud as a thinking row.
   const playActionFor = (item: ThreadItem, step = false): BubblePlayAction | null => {
+    // Other-provider threads (#222) never speak: no clips, and no paid read-aloud.
+    if (agent.provider) return null;
     if (item.role === "thinking" || (step && item.role === "agent" && !item.final)) {
       // Read-aloud for a step: free replay when a clip of it exists, else
       // on-demand synthesis (billable, same as older finals).
@@ -271,7 +273,7 @@ export function ChatView({
           </div>
         </div>
 
-        {chatEligible ? (
+        {liveEligible ? (
           <>
             {liveOn && !site ? (
               <button
@@ -378,7 +380,7 @@ export function ChatView({
                 {tools ? ` · ${tools} tool${tools === 1 ? "" : "s"}` : ""}
                 {liveOn && liveMuted ? " · audio off" : ""}
               </div>
-            ) : chatEligible && !site ? (
+            ) : liveEligible && !site ? (
               <div className="mt-0.5 text-[11px] text-fg-faint">
                 {liveOn && liveMuted
                   ? "watching — text only"
@@ -401,7 +403,11 @@ export function ChatView({
         <div className="shrink-0 border-t border-line bg-bg-elevated px-4 py-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] text-center text-[13px] text-fg-muted">
           {liveOn ? "New messages play on this phone" : AUTOPLAY_HINT}
         </div>
-      ) : chatEligible ? (
+      ) : agent.provider ? (
+        <div className="shrink-0 border-t border-line bg-bg-elevated px-4 py-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] text-center text-[13px] text-fg-muted">
+          Read-only here. Reply in the T3 app.
+        </div>
+      ) : liveEligible ? (
         <div className="shrink-0 border-t border-line bg-bg-elevated px-4 py-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] text-center text-[13px] text-fg-muted">
           Replies for T3 sessions come with Phase B — use the T3 app.
         </div>

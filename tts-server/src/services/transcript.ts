@@ -11,6 +11,7 @@
  */
 import { openSync, readSync, closeSync, fstatSync } from "fs";
 import { findTranscript } from "../live-tail.js";
+import { t3ThreadMessages } from "../t3-thread-state.js";
 
 /** Parse no more than this many bytes from the tail of a transcript — very
  *  long sessions (100MB+ observed) must not stall a snapshot-adjacent path. */
@@ -195,15 +196,8 @@ export function tailMessages<T extends TranscriptEntry>(items: T[], limit: numbe
   return kept.reverse();
 }
 
-/**
- * UI thread projection (mobile chat view): user + agent text messages plus
- * thinking rows and harness events, with `final` marking the last agent
- * message before each user turn (and the trailing one).
- */
-export function transcriptThread(sessionId: string): ThreadItem[] | null {
-  const raw = readTranscriptRaw(sessionId);
-  if (raw === null) return null;
-  const items: ThreadItem[] = parseEntries(raw).map((e) => ({ ...e }));
+/** Mark the last agent message before each owner turn (and the trailing one) final. */
+function markFinals(items: ThreadItem[]): ThreadItem[] {
   let lastAgent: ThreadItem | null = null;
   for (const item of items) {
     if (item.role === "agent") {
@@ -216,4 +210,47 @@ export function transcriptThread(sessionId: string): ThreadItem[] | null {
   }
   if (lastAgent) lastAgent.final = true;
   return items;
+}
+
+/**
+ * UI thread projection (mobile chat view): user + agent text messages plus
+ * thinking rows and harness events, with `final` marking the last agent
+ * message before each user turn (and the trailing one).
+ */
+export function transcriptThread(sessionId: string): ThreadItem[] | null {
+  const raw = readTranscriptRaw(sessionId);
+  if (raw === null) return null;
+  return markFinals(parseEntries(raw).map((e) => ({ ...e })));
+}
+
+/** Rows read from T3's store per /thread call; tailMessages trims to its limit. */
+const T3_THREAD_ROWS = 200;
+/** One line for a notice T3 or the provider wrote into the user role. */
+const T3_EVENT_CHARS = 160;
+
+/**
+ * The same projection for a T3 thread on another provider (codex,
+ * antigravity, cursor), read from T3's own message store: no Claude
+ * transcript exists for these. Owner messages (and a delegate brief sent over
+ * MCP) are user rows; notices T3 or the provider wrote into the user role
+ * ("Background task completed.", delegated-task results) are one-line events.
+ */
+export function t3Thread(threadId: string): ThreadItem[] | null {
+  const rows = t3ThreadMessages(threadId, T3_THREAD_ROWS, MAX_TEXT_CHARS);
+  if (!rows) return null;
+  const items: ThreadItem[] = rows.map((m) => {
+    const text = m.text.trim();
+    if (m.role === "assistant") return { role: "agent", text, at: m.at };
+    if (m.createdBy === "agent" && m.source !== "mcp") {
+      let line = text.split("\n", 1)[0].trim();
+      // "Delegated task <node id> (<title>) in child thread <id> [completed]:"
+      const task = /^Delegated task \S+ \((.+)\) in child thread \S+ \[(\w+)\]/.exec(line);
+      if (task) line = `Delegated task ${task[2]}: ${task[1]}`;
+      // Events read as labels ("Interrupted"), not sentences.
+      line = line.replace(/[.:]\s*$/, "");
+      return { role: "event", text: line.slice(0, T3_EVENT_CHARS), at: m.at };
+    }
+    return { role: "user", text: text.slice(0, MAX_USER_CHARS), at: m.at };
+  });
+  return markFinals(items);
 }
