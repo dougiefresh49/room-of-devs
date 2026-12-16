@@ -16,7 +16,7 @@
 import { log } from "./logger.js";
 import { clearLiveSession, updateLiveEntry, type LiveMap } from "./live-mode.js";
 import { providerRowFor, providerThreadIdOf } from "./t3-provider.js";
-import { providerFinalOrdinal } from "./t3-provider-turns.js";
+import { providerFinalQueued } from "./t3-provider-turns.js";
 import { t3TurnItemsAfter, type T3LiveItem } from "./t3-thread-state.js";
 
 const SILENCE_AUTO_OFF_MS = 30 * 60 * 1000;
@@ -122,7 +122,7 @@ function drain(
       updateLiveEntry(sessionId, { lastEmitAt: new Date().toISOString() });
       // A paused turn can have had its held message queued as the final
       // already (the watcher saw the thread stop); that one never speaks here.
-      if (t.held && t.held.ordinal > providerFinalOrdinal(t.threadId)) {
+      if (t.held && !providerFinalQueued(t.threadId, t.held.ordinal)) {
         emit(sessionId, t.held.text, title);
       }
       t.held = { text: item.text.trim(), turn, ordinal: item.ordinal };

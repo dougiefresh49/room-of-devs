@@ -71,10 +71,15 @@ function saveSeen(map: Map<string, Seen>): void {
   }
 }
 
-/** Ordinal of the newest agent message the watcher has queued (or seeded
- *  past) for a thread; live mode never speaks one at or below it. */
-export function providerFinalOrdinal(threadId: string): number {
-  return loadSeen().get(threadId)?.agentOrdinal ?? 0;
+/** Agent messages this daemon queued as finals, newest last, per thread. */
+const queuedFinals = new Map<string, number[]>();
+const QUEUED_FINALS_KEPT = 16;
+
+/** True when the watcher queued this agent message as a turn's final; live
+ *  mode never speaks it (a turn that paused, then carried on). A tailer
+ *  starts at the newest item, so it never holds anything from before boot. */
+export function providerFinalQueued(threadId: string, ordinal: number): boolean {
+  return queuedFinals.get(threadId)?.includes(ordinal) ?? false;
 }
 
 /** True when live mode's last spoken intermediate for the session is this text. */
@@ -140,6 +145,9 @@ export function watchProviderTurns(rows: T3ProviderThread[]): void {
     ) {
       prev.agentOrdinal = head.agentOrdinal;
       saveSeen(seen);
+      const finals = queuedFinals.get(row.threadId) ?? [];
+      finals.push(head.agentOrdinal);
+      queuedFinals.set(row.threadId, finals.slice(-QUEUED_FINALS_KEPT));
       dirty = false;
       queueFinal(sessionId, name, head.agentText.trim());
     }
