@@ -230,6 +230,7 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
     const token = convo.beginLiveTransition(sessionId, "starting");
     if (token === null) return;
     convo.clearAutoLive(sessionId); // user takes ownership of live
+    convo.unhideLive(sessionId); // a just-ended call's bar hide must not outlive it
     audioController.prime();
     audioController.primeAck();
     convo.beginLive(sessionId);
@@ -320,6 +321,7 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
   const startAutoLiveMuted = () => {
     if (!chatEligible || liveOn || liveBusy) return;
     convo.markAutoLive(sessionId);
+    convo.unhideLive(sessionId);
     void requestWithTimeout({
       type: "set_live",
       sessionId,

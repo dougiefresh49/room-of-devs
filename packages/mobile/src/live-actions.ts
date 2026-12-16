@@ -17,12 +17,9 @@ export async function endLiveCall(sessionId: string): Promise<void> {
   const token = convo.beginLiveTransition(sessionId, "ending");
   if (token === null) return;
   convo.clearAutoLive(sessionId);
-  // Only this session's audio: ending one call from the bar must not cut
-  // another session's clip. An entry without a session id is assumed ours.
-  const playing = audioController.getSnapshot().entry;
-  if (!playing?.sessionId || playing.sessionId === sessionId) {
-    audioController.stop({ reportDone: false });
-  }
+  // Any phone clip, even another session's: letting it finish would post
+  // phone_done while set_live off is in flight (#147).
+  audioController.stop({ reportDone: false });
   convo.endLive(sessionId);
   convo.hideLiveUntilOff(sessionId);
   let failed = false;
