@@ -158,10 +158,11 @@ export async function fetchReplayList(signal?: AbortSignal): Promise<ReplayEntry
 /**
  * One message in `GET /thread/<sessionId>` (mobile-http → transcriptThread).
  * `final` marks the last agent item before each user item / EOF (spec §A1) —
- * play chips attach only to finals.
+ * play chips attach only to finals. "thinking" is a collapsed thinking row
+ * (#213); "event" is a one-line harness marker like a loaded skill (#214).
  */
 export interface ThreadItem {
-  role: "user" | "agent";
+  role: "user" | "agent" | "thinking" | "event";
   text: string;
   at: string | null;
   final?: boolean;
@@ -170,7 +171,10 @@ export interface ThreadItem {
 function coerceThreadItem(value: unknown): ThreadItem | null {
   if (!value || typeof value !== "object") return null;
   const e = value as Record<string, unknown>;
-  const role = e.role === "user" || e.role === "agent" ? e.role : null;
+  const role =
+    e.role === "user" || e.role === "agent" || e.role === "thinking" || e.role === "event"
+      ? e.role
+      : null;
   if (!role) return null;
   return {
     role,

@@ -53,6 +53,60 @@ function fmtElapsed(startedAt: number | null, now: number): string {
   return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
 }
 
+/** Marker on the history entry the open sheet owns. */
+const HISTORY_KEY = "roomConvo";
+
+function ownsHistoryTop(): boolean {
+  const st: unknown = window.history.state;
+  return !!st && typeof st === "object" && (st as Record<string, unknown>)[HISTORY_KEY] === true;
+}
+
+function pushOwnedEntry(): void {
+  window.history.pushState({ ...(window.history.state ?? {}), [HISTORY_KEY]: true }, "");
+  backNav.pushedHere = true;
+}
+
+/**
+ * Browser back (Android's edge swipe, the back button) closes the sheet
+ * instead of leaving the app: opening pushes one same-URL history entry, and
+ * popping it runs `onBack` (the call view steps back to the chat and keeps
+ * the sheet's entry; the chat closes the sheet). Closing any other way pops that entry, so the
+ * stack never grows. history.back() is async, so `backPending` covers a close
+ * and reopen inside that gap: the stray popstate is swallowed and the reopened
+ * sheet gets its entry back.
+ */
+const backNav = { open: false, backPending: false, pushedHere: false, onBack: () => {} };
+if (typeof window !== "undefined") {
+  window.addEventListener("popstate", () => {
+    if (backNav.backPending) {
+      backNav.backPending = false;
+      if (backNav.open && !ownsHistoryTop()) pushOwnedEntry();
+      return;
+    }
+    if (backNav.open && !ownsHistoryTop()) backNav.onBack();
+  });
+}
+
+function useBackCloses(open: boolean, onBack: () => void): void {
+  backNav.onBack = onBack;
+  useEffect(() => {
+    backNav.open = open;
+    if (open) {
+      if (!backNav.backPending && !ownsHistoryTop()) pushOwnedEntry();
+    } else if (!backNav.backPending && ownsHistoryTop()) {
+      if (backNav.pushedHere) {
+        backNav.backPending = true;
+        window.history.back();
+      } else {
+        // Left over from before a reload: going back could load the old
+        // document, so only drop the marker.
+        const { [HISTORY_KEY]: _owned, ...rest } = window.history.state as Record<string, unknown>;
+        window.history.replaceState(rest, "");
+      }
+    }
+  }, [open]);
+}
+
 /** The visible viewport (bug 5): tracks the software keyboard so the sheet —
  *  and the composer at its bottom — shrink to the area ABOVE the keyboard. */
 interface Viewport {
@@ -109,6 +163,9 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
   // Captured inside onOpenAutoFocus: a mount effect is too late (child
   // effects run first, so Radix has already moved focus into the sheet).
   const restoreFocusRef = useRef<HTMLElement | null>(null);
+  // Kept in a ref so the back handler always sees the current session's state.
+  const backRef = useRef<() => void>(() => convo.close());
+  useBackCloses(!!sessionId && !!agent, () => backRef.current());
 
   if (!sessionId || !agent) return null;
 
@@ -275,6 +332,21 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
     }
   };
 
+  const closeSheet = () => {
+    endAutoLiveOnClose();
+    convo.close();
+  };
+  // Back from the call view returns to the chat (owner O2 on #216); back from
+  // the chat closes the sheet.
+  backRef.current = () => {
+    if (callView) {
+      convo.setCallView(false);
+      pushOwnedEntry();
+    } else {
+      closeSheet();
+    }
+  };
+
   const handleSend = async (text: string): Promise<boolean> => {
     if (text.length > 4000) {
       audioController.announce("Reply too long");
@@ -308,10 +380,7 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
     <Sheet
       open
       onOpenChange={(next) => {
-        if (!next) {
-          endAutoLiveOnClose();
-          convo.close();
-        }
+        if (!next) closeSheet();
       }}
     >
       {/*
@@ -405,10 +474,7 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
               onEndLive={handleEndLive}
               onToggleMute={handleToggleMute}
               onBackToCall={() => convo.setCallView(true)}
-              onCollapse={() => {
-                endAutoLiveOnClose();
-                convo.close();
-              }}
+              onCollapse={closeSheet}
               onPlay={handlePlay}
               onGrant={handleGrant}
               onSpeakText={handleSpeakText}
