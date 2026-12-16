@@ -460,11 +460,11 @@ const PROVIDER_POLL_MS = 15_000;
 let providerPoll: ReturnType<typeof setInterval> | null = null;
 let providerRows: T3ProviderThread[] | null = null;
 let providerRowsAt = 0;
-let providerFingerprint: string | null = null;
+let providerFingerprint = "";
 
 /** The poll's rows; re-read here when no poll is running to refresh them. */
 function providerThreadRows(): T3ProviderThread[] {
-  if (!providerRows || Date.now() - providerRowsAt > PROVIDER_POLL_MS) pollProviderThreads();
+  if (Date.now() - providerRowsAt > PROVIDER_POLL_MS) pollProviderThreads();
   return providerRows ?? [];
 }
 
@@ -478,7 +478,7 @@ function pollProviderThreads(): void {
     .map((t) => `${t.threadId}|${t.active}|${t.updatedAt}|${t.title}|${t.claudeSids?.join(",")}`)
     .sort()
     .join("\n");
-  const changed = providerFingerprint !== null && print !== providerFingerprint;
+  const changed = print !== providerFingerprint;
   providerFingerprint = print;
   if (changed) scheduleNotify();
 }
