@@ -490,6 +490,11 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
               pendingReplies={state.pendingReplies}
               replayAll={replayAll}
               liveOn={liveOn}
+              liveClipPlaying={
+                nowPlaying?.sessionId === sessionId &&
+                nowPlaying.kind === "live" &&
+                !nowPlaying.endedAt
+              }
               callView={callView}
               elapsed={elapsed}
               ackAts={state.ackAts}
