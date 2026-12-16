@@ -69,7 +69,8 @@ function pushOwnedEntry(): void {
 /**
  * Browser back (Android's edge swipe, the back button) closes the sheet
  * instead of leaving the app: opening pushes one same-URL history entry, and
- * popping it closes the sheet. Closing any other way pops that entry, so the
+ * popping it runs `onBack` (the call view steps back to the chat and keeps
+ * the sheet's entry; the chat closes the sheet). Closing any other way pops that entry, so the
  * stack never grows. history.back() is async, so `backPending` covers a close
  * and reopen inside that gap: the stray popstate is swallowed and the reopened
  * sheet gets its entry back.
@@ -163,8 +164,8 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
   // effects run first, so Radix has already moved focus into the sheet).
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   // Kept in a ref so the back handler always sees the current session's state.
-  const closeRef = useRef<() => void>(() => convo.close());
-  useBackCloses(!!sessionId && !!agent, () => closeRef.current());
+  const backRef = useRef<() => void>(() => convo.close());
+  useBackCloses(!!sessionId && !!agent, () => backRef.current());
 
   if (!sessionId || !agent) return null;
 
@@ -335,7 +336,16 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
     endAutoLiveOnClose();
     convo.close();
   };
-  closeRef.current = closeSheet;
+  // Back from the call view returns to the chat (owner O2 on #216); back from
+  // the chat closes the sheet.
+  backRef.current = () => {
+    if (callView) {
+      convo.setCallView(false);
+      pushOwnedEntry();
+    } else {
+      closeSheet();
+    }
+  };
 
   const handleSend = async (text: string): Promise<boolean> => {
     if (text.length > 4000) {
