@@ -197,7 +197,12 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   // Kept in a ref so the back handler always sees the current session's state.
   const backRef = useRef<(depth: number) => void>(() => convo.close());
-  const sheetDepth = !sessionId || !agent ? 0 : state.callView && isLiveEligible(agent) && agent.site !== true ? 2 : 1;
+  const sheetDepth =
+    !sessionId || !agent
+      ? 0
+      : state.callView && isLiveEligible(agent) && agent.site !== true
+        ? 2
+        : 1;
   useBackCloses(sheetDepth, (depth) => backRef.current(depth));
 
   if (!sessionId || !agent) return null;
