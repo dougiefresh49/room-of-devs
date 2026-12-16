@@ -1,6 +1,7 @@
 /**
- * One chat message bubble (spec §B1): agent-left, user-right. Agent text is
- * sanitized markdown (SummaryText → @room/ui Markdown, mobile "inert" link
+ * One chat message (spec §B1), laid out like T3 Code (#212): the user's text
+ * is a right-aligned card; the agent's text has no card and spans the full
+ * thread width. Agent text is sanitized markdown (SummaryText → @room/ui Markdown, mobile "inert" link
  * policy); user text stays plain. Agent FINAL bubbles carry a play affordance
  * (owner 2026-08-15): "replay" replays the saved clip for free (play icon);
  * "update" grants the queued unheard update; "generate" re-synthesizes an
@@ -36,7 +37,7 @@ export function ThreadBubble({
 }: ThreadBubbleProps) {
   if (item.role === "user") {
     return (
-      <div className="max-w-[86%] self-end whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-transparent bg-accent/15 px-3 py-2 text-[14px] leading-relaxed text-fg">
+      <div className="max-w-[92%] self-end whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-line bg-surface-strong px-3.5 py-2.5 text-[14px] leading-relaxed text-fg">
         {item.text}
       </div>
     );
@@ -44,11 +45,7 @@ export function ThreadBubble({
 
   const dim = !item.final;
   return (
-    <div
-      className={`max-w-[86%] self-start break-words rounded-2xl rounded-bl-md border border-line bg-surface px-3 py-2 ${
-        dim ? "opacity-70" : ""
-      }`}
-    >
+    <div className={`w-full min-w-0 self-stretch break-words px-1 py-1 ${dim ? "opacity-70" : ""}`}>
       <SummaryText
         text={item.text}
         linkPolicy="inert"

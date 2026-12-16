@@ -16,9 +16,18 @@ import { findTranscript } from "../live-tail.js";
  *  long sessions (100MB+ observed) must not stall a snapshot-adjacent path. */
 const MAX_PARSE_BYTES = 8 * 1024 * 1024;
 
+/** Per-message cap. Long agent reports (tables, owner items) run past 2,000
+ *  chars and were cut off mid-word in the chat view (#212); 20,000 keeps a
+ *  40-item /thread response under ~1MB even in the worst case. */
+const MAX_TEXT_CHARS = 20_000;
+/** User entries stay at the reply limit (4,000): Claude Code also writes skill
+ *  and command bodies as user text, and those must not fill the phone with
+ *  pages of prose (hiding them properly is #214). */
+const MAX_USER_CHARS = 4_000;
+
 export interface TranscriptEntry {
   role: "user" | "agent";
-  /** Text blocks only in this projection; truncated to 2000 chars each. */
+  /** Text blocks only in this projection; truncated to MAX_TEXT_CHARS (user: MAX_USER_CHARS) each. */
   text: string;
   at: string | null;
 }
@@ -56,13 +65,13 @@ function parseEntries(raw: string): TranscriptEntry[] {
               .join("\n")
       ).trim();
       if (!text || text.startsWith("<task-notification")) continue;
-      items.push({ role: "user", text: text.slice(0, 2000), at });
+      items.push({ role: "user", text: text.slice(0, MAX_USER_CHARS), at });
     } else if (entry?.type === "assistant") {
       for (const block of blocks) {
         if (block?.type !== "text" || typeof block.text !== "string" || !block.text.trim()) {
           continue;
         }
-        items.push({ role: "agent", text: block.text.trim().slice(0, 2000), at });
+        items.push({ role: "agent", text: block.text.trim().slice(0, MAX_TEXT_CHARS), at });
       }
     }
   }
