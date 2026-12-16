@@ -406,10 +406,11 @@ class ConvoStore {
       // WITHOUT live: in announce mode a final never produces a now-playing
       // frame, so this is the only signal that the response landed — without
       // it the chat stays stale and a pending echo reads "sending…" forever.
-      // A site card can stay hand_raised across messages; its card's last
-      // activity moves with each one, so that is part of its key.
+      // A site card can stay hand_raised across messages, and an
+      // other-provider card (#222) stays working across them; their last
+      // activity moves with each message, so it is part of their key.
       const stateKey = openAgent
-        ? openAgent.site
+        ? openAgent.site || openAgent.provider
           ? `${openAgent.state}|${openAgent.lastActivityAt ?? ""}`
           : openAgent.state
         : null;

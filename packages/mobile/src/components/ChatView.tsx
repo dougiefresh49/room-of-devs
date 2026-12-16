@@ -38,7 +38,7 @@ interface ChatViewProps {
   liveTransition: LiveTransition;
   liveMuted: boolean;
   muteBusy: boolean;
-  chatEligible: boolean;
+  liveEligible: boolean;
   onGoLive: () => void;
   onEndLive: () => void;
   onToggleMute: () => void;
@@ -84,7 +84,7 @@ export function ChatView({
   liveTransition,
   liveMuted,
   muteBusy,
-  chatEligible,
+  liveEligible,
   onGoLive,
   onEndLive,
   onToggleMute,
@@ -271,7 +271,7 @@ export function ChatView({
           </div>
         </div>
 
-        {chatEligible ? (
+        {liveEligible ? (
           <>
             {liveOn && !site ? (
               <button
@@ -378,7 +378,7 @@ export function ChatView({
                 {tools ? ` · ${tools} tool${tools === 1 ? "" : "s"}` : ""}
                 {liveOn && liveMuted ? " · audio off" : ""}
               </div>
-            ) : chatEligible && !site ? (
+            ) : liveEligible && !site ? (
               <div className="mt-0.5 text-[11px] text-fg-faint">
                 {liveOn && liveMuted
                   ? "watching — text only"
@@ -401,7 +401,11 @@ export function ChatView({
         <div className="shrink-0 border-t border-line bg-bg-elevated px-4 py-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] text-center text-[13px] text-fg-muted">
           {liveOn ? "New messages play on this phone" : AUTOPLAY_HINT}
         </div>
-      ) : chatEligible ? (
+      ) : agent.provider ? (
+        <div className="shrink-0 border-t border-line bg-bg-elevated px-4 py-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] text-center text-[13px] text-fg-muted">
+          Read-only here. Reply to {agent.provider} threads in the T3 app.
+        </div>
+      ) : liveEligible ? (
         <div className="shrink-0 border-t border-line bg-bg-elevated px-4 py-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] text-center text-[13px] text-fg-muted">
           Replies for T3 sessions come with Phase B — use the T3 app.
         </div>

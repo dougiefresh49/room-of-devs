@@ -56,10 +56,16 @@ function t3Store(): { db: string; cte: string } | null {
   return null;
 }
 
-function queryT3(db: string, sql: string, extra: string[] = []): string[] | null {
+function queryT3(
+  db: string,
+  sql: string,
+  extra: string[] = [],
+  maxBuffer = 1024 * 1024,
+): string[] | null {
   const r = spawnSync("sqlite3", [...extra, `file:${db}?mode=ro`, sql], {
     encoding: "utf-8",
     timeout: 3000,
+    maxBuffer,
   });
   if (r.status !== 0) return null;
   return r.stdout
@@ -384,6 +390,52 @@ ORDER BY created_at DESC, message_id DESC LIMIT 20;`;
     /* fall through */
   }
   return null;
+}
+
+/** One message of a T3 thread, from T3's v2 message projection. */
+export interface T3ThreadMessage {
+  role: "user" | "assistant";
+  text: string;
+  at: string | null;
+  /** "user", or "agent" for text T3 or a tool wrote into the user role. */
+  createdBy: string | null;
+  /** Where the message came from: web, mobile, mcp, server, provider. */
+  source: string | null;
+}
+
+/**
+ * The newest `limit` finished messages of a T3 thread, oldest first, each
+ * text capped at `maxChars` in SQL so a long thread stays inside the read
+ * buffer. Null when the store predates v2 or sqlite fails, so /thread can
+ * 404 instead of showing an empty chat.
+ */
+export function t3ThreadMessages(
+  threadId: string,
+  limit: number,
+  maxChars: number,
+): T3ThreadMessage[] | null {
+  const store = t3Store();
+  if (!store || store.cte !== V2_CTE) return null;
+  const sql = `SELECT json_object('role', role,
+  'text', substr(json_extract(payload_json,'$.text'), 1, ${Math.max(1, Math.floor(maxChars))}),
+  'at', created_at,
+  'createdBy', json_extract(payload_json,'$.createdBy'),
+  'source', json_extract(payload_json,'$.creationSource'))
+FROM orchestration_v2_projection_messages
+WHERE thread_id = ${sqlStr(threadId)} AND role IN ('user','assistant') AND streaming = 0
+ORDER BY created_at DESC, message_id DESC LIMIT ${Math.max(0, Math.floor(limit))};`;
+  const lines = queryT3(store.db, sql, [], 32 * 1024 * 1024);
+  if (!lines) return null;
+  const out: T3ThreadMessage[] = [];
+  for (const line of lines) {
+    try {
+      const row = JSON.parse(line) as T3ThreadMessage;
+      if (typeof row.text === "string" && row.text.trim()) out.push(row);
+    } catch {
+      /* skip malformed row */
+    }
+  }
+  return out.reverse();
 }
 
 /** A T3 thread run by a provider other than Claude (codex, antigravity, cursor). */

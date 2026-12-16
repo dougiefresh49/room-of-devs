@@ -21,7 +21,7 @@ import { endLiveCall } from "../live-actions.js";
 import { useThread } from "../thread.js";
 import { clearDraft } from "../drafts.js";
 import { getLiveMutePref, setLiveMutePref, getPrefs } from "../prefs.js";
-import { isChatEligible, isReplyComposerEligible, readLiveMuted } from "../agent-ext.js";
+import { isLiveEligible, isReplyComposerEligible, readLiveMuted } from "../agent-ext.js";
 import type { ReplayEntry } from "../api.js";
 import { CallView } from "./CallView.js";
 import { ChatView } from "./ChatView.js";
@@ -197,7 +197,7 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   // Kept in a ref so the back handler always sees the current session's state.
   const backRef = useRef<(depth: number) => void>(() => convo.close());
-  const sheetDepth = !sessionId || !agent ? 0 : state.callView && agent.site !== true ? 2 : 1;
+  const sheetDepth = !sessionId || !agent ? 0 : state.callView && isLiveEligible(agent) && agent.site !== true ? 2 : 1;
   useBackCloses(sheetDepth, (depth) => backRef.current(depth));
 
   if (!sessionId || !agent) return null;
@@ -210,12 +210,13 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
   // Site cards (#204) have no call surface: live there means autoplay to this
   // phone, so the sheet always stays on the chat (read-only thread).
   const site = agent.site === true;
-  const callView = state.callView && !site;
+  // Other-provider threads (#222) are read-only: no live, no call surface.
+  const liveEligible = isLiveEligible(agent);
+  const callView = state.callView && !site && liveEligible;
   const elapsed = fmtElapsed(state.liveStartedAt, now);
   const ackFlash = state.ackFlashUntil != null && now < state.ackFlashUntil;
   const liveBusy = state.liveTransition !== "idle";
   const muteBusy = state.muteTransition !== "idle";
-  const chatEligible = isChatEligible(agent);
   const liveMuted =
     state.muteTransition === "muting"
       ? true
@@ -319,7 +320,7 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
   // (live heartbeat → throttled /thread refetch) exactly like the T3 app.
   // Only for sessions with no live at all; the user owns any live they set up.
   const startAutoLiveMuted = () => {
-    if (!chatEligible || liveOn || liveBusy) return;
+    if (!liveEligible || liveOn || liveBusy) return;
     convo.markAutoLive(sessionId);
     convo.unhideLive(sessionId);
     void requestWithTimeout({
@@ -441,7 +442,7 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
         */}
         <div className="relative mx-auto h-full max-w-xl overflow-clip">
           {/* CALL surface — the "forward" screen: off-right until callView. */}
-          {chatEligible && !site ? (
+          {liveEligible && !site ? (
             <div
               className={`cv-slide absolute inset-0 ${callView ? "translate-x-0" : "translate-x-full"}`}
               aria-hidden={!callView}
@@ -485,7 +486,7 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
               liveTransition={state.liveTransition}
               liveMuted={liveMuted}
               muteBusy={muteBusy}
-              chatEligible={chatEligible}
+              liveEligible={liveEligible}
               onGoLive={handleGoLive}
               onEndLive={handleEndLive}
               onToggleMute={handleToggleMute}

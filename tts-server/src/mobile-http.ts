@@ -16,7 +16,7 @@ import { loadConfig, TTS_DIR, PHRASES_DIR } from "./config.js";
 import { effectiveSessionVoices } from "./session-voice.js";
 import { projectVoicesPayload } from "./services/project-voices.js";
 import { CHARACTERS_PATH } from "./characters-path.js";
-import { buildPanelSnapshot, subscribe } from "./state-watch.js";
+import { buildPanelSnapshot, PROVIDER_CARD_PREFIX, subscribe } from "./state-watch.js";
 import {
   dispatchPanelAction,
   handleReplyAction,
@@ -29,7 +29,7 @@ import { t3BrowserAuth } from "./t3-browser-auth.js";
 import { tailnetIPv4, tailnetOwner } from "./tailscale-identity.js";
 import { handleSay, siteOriginAllowed, siteThread } from "./site-say.js";
 import { isSiteSessionId } from "./site-id.js";
-import { tailMessages, transcriptThread } from "./services/transcript.js";
+import { t3Thread, tailMessages, transcriptThread } from "./services/transcript.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 /** Built mobile Vite SPA. */
@@ -677,14 +677,33 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   }
 
   if (method === "GET" && path.startsWith("/thread/")) {
-    const sessionId = path.slice("/thread/".length);
+    let sessionId = "";
+    try {
+      sessionId = decodeURIComponent(path.slice("/thread/".length));
+    } catch {
+      /* malformed escape: rejected below */
+    }
+    // A provider card (#208) is `t3:<threadId>`; T3 thread ids carry ':' and
+    // '%' and are only ever a SQL literal, never a path.
+    const t3ThreadId = sessionId.startsWith(PROVIDER_CARD_PREFIX)
+      ? sessionId.slice(PROVIDER_CARD_PREFIX.length)
+      : null;
     // Real ids are UUIDs; the wider [a-z0-9-] admits mock-live harness ids
     // (mock-<ts>-<pid>) while still excluding every path-traversal character.
-    if (!/^[a-z0-9-]{8,64}$/i.test(sessionId)) {
+    const valid =
+      t3ThreadId !== null
+        ? /^[a-z0-9:%._-]{1,512}$/i.test(t3ThreadId)
+        : /^[a-z0-9-]{8,64}$/i.test(sessionId);
+    if (!valid) {
       sendJson(res, 400, { error: "invalid sessionId" });
       return;
     }
-    const items = isSiteSessionId(sessionId) ? siteThread(sessionId) : transcriptThread(sessionId);
+    const items =
+      t3ThreadId !== null
+        ? t3Thread(t3ThreadId)
+        : isSiteSessionId(sessionId)
+          ? siteThread(sessionId)
+          : transcriptThread(sessionId);
     if (!items) {
       sendJson(res, 404, { error: "transcript not found" });
       return;

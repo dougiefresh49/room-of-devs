@@ -21,12 +21,18 @@ export function agentKind(agent: AgentView): AgentKind {
   return "claude";
 }
 
-/** Site cards open the thread to read past messages, but never take replies. */
+/** Site cards and other-provider T3 threads (#222) open the thread to read
+ *  past messages, but never take replies. */
 export function isChatEligible(agent: AgentView): boolean {
-  // Other-provider T3 threads have no thread here to read or reply to.
-  if (agent.provider) return false;
   const ext = agent as AgentViewExt;
-  return agent.injectable || ext.sdk === true || agent.site === true;
+  return agent.injectable || ext.sdk === true || agent.site === true || !!agent.provider;
+}
+
+/** Go live / the call view: Claude sessions only. Live mode tails a Claude
+ *  transcript, and other-provider threads have none (their chat is read from
+ *  T3's store). */
+export function isLiveEligible(agent: AgentView): boolean {
+  return isChatEligible(agent) && !agent.provider;
 }
 
 /** Phase B optional field — may be absent until protocol lane merges. */
@@ -37,7 +43,7 @@ export function readReplyable(agent: AgentView): boolean | undefined {
 
 /** Composer + call "Send a text" gate — deploy-skew fallback to injectable. */
 export function isReplyComposerEligible(agent: AgentView): boolean {
-  if (agent.site === true) return false;
+  if (agent.site === true || agent.provider) return false;
   return readReplyable(agent) ?? agent.injectable;
 }
 
