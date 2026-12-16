@@ -139,8 +139,9 @@ export function ChatView({
   // stays expanded while the agent works (/thread marks the trailing agent
   // message final even mid-turn). `speaking` keeps the previous answer: a
   // live clip mid-turn follows `working`, a played final or replay follows a
-  // finished turn, and the state alone can't tell those apart.
-  const turnOpenRef = useRef(true);
+  // finished turn, and the state alone can't tell those apart. Opened mid-
+  // speech, it guesses from live mode: only live plays clips mid-turn.
+  const turnOpenRef = useRef(agent.state !== "speaking" || liveOn);
   if (working) turnOpenRef.current = true;
   else if (agent.state === "idle" || agent.state === "hand_raised") turnOpenRef.current = false;
   const turnOpen = turnOpenRef.current;
