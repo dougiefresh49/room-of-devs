@@ -347,12 +347,20 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
         }}
       >
         <SheetTitle className="sr-only">{`Conversation with ${name}`}</SheetTitle>
-        <div className="relative mx-auto h-full max-w-xl overflow-hidden">
+        {/*
+          overflow-clip, not overflow-hidden: a hidden box is still a scroll
+          container, and the call card's KaraokeLine scrollIntoView scrolled it
+          sideways at the end of a clip, leaving half chat, half call (#212).
+          A clipped box cannot scroll. `inert` keeps focus (which also scrolls)
+          out of the off-screen panel.
+        */}
+        <div className="relative mx-auto h-full max-w-xl overflow-clip">
           {/* CALL surface — the "forward" screen: off-right until callView. */}
           {chatEligible && !site ? (
             <div
               className={`cv-slide absolute inset-0 ${callView ? "translate-x-0" : "translate-x-full"}`}
               aria-hidden={!callView}
+              inert={!callView}
             >
               <CallView
                 agent={agent}
@@ -377,6 +385,7 @@ export function ConvoSheet({ agents, nowPlaying, replayAll }: ConvoSheetProps) {
           <div
             className={`cv-slide absolute inset-0 ${callView ? "-translate-x-full" : "translate-x-0"}`}
             aria-hidden={callView}
+            inert={callView}
           >
             <ChatView
               agent={agent}

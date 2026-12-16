@@ -287,7 +287,7 @@ export function ChatView({
       <div
         ref={scrollRef}
         onScroll={onThreadScroll}
-        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 py-3"
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-3"
       >
         {rows.length === 0 ? (
           <p className="py-8 text-center text-sm text-fg-muted">No messages yet</p>
@@ -303,7 +303,7 @@ export function ChatView({
             ) : row.kind === "pending" ? (
               <div
                 key={`pending-${row.at}`}
-                className="max-w-[86%] self-end whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-transparent bg-accent/15 px-3 py-2 text-[14px] leading-relaxed text-fg opacity-75"
+                className="max-w-[92%] self-end whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-line bg-surface-strong px-3.5 py-2.5 text-[14px] leading-relaxed text-fg opacity-75"
               >
                 {row.text}
                 <div className="mt-0.5 text-right text-[10px] font-medium text-fg-muted">

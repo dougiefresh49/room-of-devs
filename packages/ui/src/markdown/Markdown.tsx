@@ -1,6 +1,7 @@
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkBreaks from "remark-breaks";
+import remarkGfm from "remark-gfm";
 
 export type LinkPolicy = "inert" | "external";
 
@@ -30,13 +31,20 @@ export function Markdown({
           {children}
         </a>
       ),
+    // Wide tables scroll inside their own box instead of widening the page.
+    table: ({ children }) => (
+      <div className="md-table-wrap">
+        <table>{children}</table>
+      </div>
+    ),
   };
-  // remark-breaks: the legacy renderer emitted <br> for single newlines
-  // inside a paragraph — spoken summaries rely on that line rhythm.
+  // remark-gfm: tables, strikethrough, task lists and autolinks, as agents
+  // write them (#212). remark-breaks: the legacy renderer emitted <br> for
+  // single newlines inside a paragraph; spoken summaries rely on that rhythm.
   return (
     <div className={className}>
       <ReactMarkdown
-        remarkPlugins={[remarkBreaks]}
+        remarkPlugins={[remarkGfm, remarkBreaks]}
         rehypePlugins={[rehypeSanitize]}
         components={components}
       >
