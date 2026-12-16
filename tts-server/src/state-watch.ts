@@ -385,7 +385,12 @@ export function buildSnapshot(): AgentView[] {
   }
 
   try {
-    agents.push(...providerCards(t3ProviderThreads(), muted, nicknames));
+    // A thread that switched over from Claude keeps its Claude card (#192).
+    const roomIds = new Set(agents.map((a) => a.sessionId));
+    const threads = providerThreadRows().filter(
+      (t) => !(t.claudeSids ?? []).some((sid) => roomIds.has(sid)),
+    );
+    agents.push(...providerCards(threads, muted, nicknames));
   } catch (err: any) {
     log("state-watch", `provider cards failed: ${err?.message ?? err}`);
   }
@@ -446,19 +451,31 @@ function providerCards(
   });
 }
 
-/** Threads on other providers change in T3's store, not in ours: poll it. */
+/**
+ * Threads on other providers change in T3's store, not in ours: the poll
+ * reads it and owns the rows, so a snapshot build never spawns sqlite for
+ * them (builds run on every watched-file event).
+ */
 const PROVIDER_POLL_MS = 15_000;
 let providerPoll: ReturnType<typeof setInterval> | null = null;
-let providerFingerprint = "";
+let providerRows: T3ProviderThread[] | null = null;
+let providerFingerprint: string | null = null;
+
+function providerThreadRows(): T3ProviderThread[] {
+  if (!providerRows) pollProviderThreads();
+  return providerRows ?? [];
+}
 
 function pollProviderThreads(): void {
-  const print = t3ProviderThreads()
-    .map((t) => `${t.threadId}|${t.active}|${t.updatedAt}|${t.title}`)
+  const rows = t3ProviderThreads();
+  providerRows = rows;
+  const print = rows
+    .map((t) => `${t.threadId}|${t.active}|${t.updatedAt}|${t.title}|${t.claudeSids?.join(",")}`)
     .sort()
     .join("\n");
-  if (print === providerFingerprint) return;
+  const changed = providerFingerprint !== null && print !== providerFingerprint;
   providerFingerprint = print;
-  scheduleNotify();
+  if (changed) scheduleNotify();
 }
 
 export function readNowPlaying(): NowPlaying | null {
@@ -615,7 +632,6 @@ export function startStateWatch(): void {
       scheduleNotify();
     };
     if (!providerPoll) {
-      providerFingerprint = "";
       providerPoll = setInterval(pollProviderThreads, PROVIDER_POLL_MS);
       providerPoll.unref?.();
     }

@@ -397,6 +397,8 @@ export interface T3ProviderThread {
   updatedAt: string | null;
   project: string | null;
   root: string | null;
+  /** Claude sessions this thread ran before a provider switch (#192). */
+  claudeSids: string[];
 }
 
 /**
@@ -410,7 +412,10 @@ export function t3ProviderThreads(): T3ProviderThread[] {
   if (!store || store.cte !== V2_CTE) return [];
   const sql = `SELECT json_object('threadId', th.thread_id, 'title', th.title, 'driver', p.driver,
   'active', json(CASE WHEN json_extract(p.payload_json,'$.status') IN ('active','running') THEN 'true' ELSE 'false' END),
-  'updatedAt', th.updated_at, 'project', pr.title, 'root', pr.workspace_root)
+  'updatedAt', th.updated_at, 'project', pr.title, 'root', pr.workspace_root,
+  'claudeSids', json((SELECT json_group_array(json_extract(c.payload_json,'$.nativeThreadRef.nativeId'))
+    FROM orchestration_v2_projection_provider_threads c
+    WHERE c.thread_id = th.thread_id AND c.driver = 'claudeAgent')))
 FROM orchestration_v2_projection_threads th
 JOIN orchestration_v2_projection_provider_threads p
   ON p.provider_thread_id = th.active_provider_thread_id
